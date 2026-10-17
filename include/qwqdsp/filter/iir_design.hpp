@@ -42,7 +42,7 @@ struct IIRDesign {
      * @brief 巴特沃斯原型, 通带最平坦, (1)rad/sec 处 -3.01dB, 直流增益 0dB
      * @param ret 输出的零极点节, 至少 num_filter 个
      * @param num_filter 极点对数, 阶数 = 2 * num_filter
-     * @note 零点全在无穷远处, 调用前请保证 ret[i].z 为空
+     * @note 零点全在无穷远处; 函数会把 ret[i].z 置为 nullopt
      * @note 逐节 k = 1
      */
     static void Butterworth(std::span<ZPK> ret, size_t num_filter) {
@@ -52,6 +52,7 @@ struct IIRDesign {
         size_t i = 0;
         for (size_t k = 1; k <= num_filter; ++k) {
             double phi = (2.0 * static_cast<double>(k) - 1.0) * pi / (2.0 * static_cast<double>(n));
+            ret[i].z = std::nullopt;
             ret[i].p = std::complex{-std::sin(phi), std::cos(phi)};
             ret[i].k = 1;
             ++i;
@@ -65,7 +66,7 @@ struct IIRDesign {
      * @param ripple 通带纹波(dB, >0), 通带在 0dB 与 -ripple dB 之间等波纹
      * @param even_pole_modify 偶数阶修正(见 @ref 链接): 把通带参考电平从 -ripple dB
      *        抬到 0dB(直流增益 1), 通带变成 [0, -ripple]dB; (1)rad/sec 处仍是 -ripple dB
-     * @note 零点全在无穷远处, 调用前请保证 ret[i].z 为空
+     * @note 零点全在无穷远处; 函数会把 ret[i].z 置为 nullopt
      * @note 逐节 k = |p|^2; 不修正时 section 0 再除以 sqrt(1 + eps^2)
      * @ref https://en.wikipedia.org/wiki/Chebyshev_filter
      */
@@ -82,6 +83,7 @@ struct IIRDesign {
         first_pole = first_pole * first_pole;
         for (size_t k = 1; k <= num_filter; ++k) {
             double phi = (2.0 * static_cast<double>(k) - 1.0) * pi / (2.0 * static_cast<double>(n));
+            ret[i].z = std::nullopt;
             if (even_pole_modify) {
                 auto pole = std::complex{-std::sin(phi) * k_re, std::cos(phi) * k_im};
                 auto modified = std::sqrt((pole * pole + first_pole) / (1.0 - first_pole));
@@ -152,6 +154,7 @@ struct IIRDesign {
                     modified = -modified;
                 }
                 ret[i].p = 1.0 / modified;
+                ret[i].z = std::nullopt;
                 if (k != num_filter) {
                     // 最靠近0的切比雪夫多项式的零点被映射到0，所以零点在无穷远处不赋值
                     double const zero = std::cos(phi);
@@ -530,19 +533,19 @@ struct IIRDesign {
             double twon = 1.0;
             c[0] = std::sqrt(m);
             int i = 0;
-            while (std::abs(c[i] / a[i]) > kMachep && i <= 7) {
-                double const ai = a[i];
+            while (std::abs(c[static_cast<size_t>(i)] / a[static_cast<size_t>(i)]) > kMachep && i <= 7) {
+                double const ai = a[static_cast<size_t>(i)];
                 ++i;
-                c[i] = (ai - b) / 2.0;
+                c[static_cast<size_t>(i)] = (ai - b) / 2.0;
                 double const next_b = std::sqrt(ai * b);
-                a[i] = (ai + b) / 2.0;
+                a[static_cast<size_t>(i)] = (ai + b) / 2.0;
                 b = next_b;
                 twon *= 2.0;
             }
             // 反向递推
-            double phi = twon * a[i] * u;
+            double phi = twon * a[static_cast<size_t>(i)] * u;
             do {
-                double const t = c[i] * std::sin(phi) / a[i];
+                double const t = c[static_cast<size_t>(i)] * std::sin(phi) / a[static_cast<size_t>(i)];
                 b = phi;
                 phi = (std::asin(t) + phi) / 2.0;
             } while (--i > 0);
@@ -665,7 +668,8 @@ struct IIRDesign {
         double sn_last = 0.0;
         for (size_t i = 0; i < num_filter; ++i) {
             auto& s = ret[i];
-            double const arg = static_cast<double>(N - 1 - 2 * static_cast<int>(i)) * Kk / static_cast<double>(N);
+            double const arg =
+                (static_cast<double>(N) - 1.0 - 2.0 * static_cast<double>(i)) * Kk / static_cast<double>(N);
             double sn = 0.0;
             double cn = 0.0;
             double dn = 0.0;
