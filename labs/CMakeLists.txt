@@ -13,6 +13,7 @@ add_qwqdsp_lab(reverse_iir filter/reverse_iir.cpp)
 
 add_qwqdsp_lab(thiran_allpass thiran_filter/allpass.cpp)
 add_qwqdsp_lab(thiran_allpole thiran_filter/allpole.cpp)
+add_qwqdsp_lab(thiran_zero_pole thiran_filter/zero_pole.cpp)
 
 add_qwqdsp_lab(fft_interpolation spectral/fft_interpolation.cpp)
 add_qwqdsp_lab(ifft_random_phase spectral/ifft_random_phase.cpp)
@@ -24,10 +25,13 @@ add_qwqdsp_lab(stupid_resynthsis synth/stupid_resynthsis.cpp)
 add_qwqdsp_lab(convolution audiofx/convolution.cpp)
 
 # ----- 参数扫描 / 算法对照 -----
+add_qwqdsp_lab(lp2bp_noise filter/lp2bp/noise.cpp)
 add_qwqdsp_lab(piwarp5_comb audiofx/piwarp5_comb.cpp)
 add_qwqdsp_lab(pmpm-vs-pyin pitch/pmpm_vs_pyin.cpp)
+add_qwqdsp_lab(autotune autotune/autotune.cpp)
 
 # ----- raylib 实验沙盒 -----
 if(QWQDSP_USE_RAYLIB)
     add_subdirectory(playing)
+    add_subdirectory(vibrate)
 endif()
