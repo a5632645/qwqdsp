@@ -113,6 +113,7 @@ public:
         size_t i = 0;
         for (size_t k = 1; k <= num_filter; ++k) {
             double phi = (2.0 * static_cast<double>(k) - 1.0) * pi / (2.0 * static_cast<double>(n));
+            ret[i].z = std::nullopt;
             if (even_pole_modify) {
                 auto pole = std::complex{-std::sin(phi) * k_re, std::cos(phi) * k_im};
                 auto modified = std::sqrt((pole * pole + first_pole) / (1.0 - first_pole));
@@ -219,6 +220,7 @@ public:
                     modified = -modified;
                 }
                 ret[i].p = scale / modified;
+                ret[i].z = std::nullopt;
                 if (kk != num_filter) {
                     // 最靠近0的切比雪夫多项式的零点被映射到0，所以零点在无穷远处不赋值
                     double const zero = std::cos(phi);
@@ -255,6 +257,7 @@ private:
         size_t i = 0;
         for (size_t k = 1; k <= num_filter; ++k) {
             double phi = (2.0 * static_cast<double>(k) - 1.0) * pi / (2.0 * static_cast<double>(n));
+            ret[i].z = std::nullopt;
             ret[i].p = g * std::complex{-std::sin(phi), std::cos(phi)};
             ret[i].k = 1.0;
             ++i;
