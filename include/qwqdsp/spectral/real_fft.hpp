@@ -5,13 +5,13 @@
 #elif defined(QWQDSP_HAVE_ACCELERATE)
 #include "backend/accelerate_real_fft.hpp"
 #else
-#include "backend/oouras_real_fft.hpp"
+#include "backend/pffft_real_fft.hpp"
 #endif
 
 namespace qwqdsp_spectral {
 
 /**
- * @brief 根据编译配置自动选择 FFT 后端（IPP > Accelerate > OOURA）
+ * @brief 根据编译配置自动选择 FFT 后端（IPP > Accelerate > PFFFT）
  *        提供裸 CCS 接口（Init / FFT / IFFT）
  *        高级 span 封装请使用 RealFftAdv
  */
@@ -50,7 +50,7 @@ private:
 #elif defined(QWQDSP_HAVE_ACCELERATE)
     AccelerateRealFFT backend_;
 #else
-    OourasRealFFT backend_;
+    PffftRealFFT backend_;
 #endif
 };
 

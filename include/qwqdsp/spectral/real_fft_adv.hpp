@@ -1,6 +1,7 @@
 #pragma once
 #include "real_fft.hpp"
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <complex>

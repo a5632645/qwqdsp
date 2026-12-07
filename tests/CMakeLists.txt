@@ -16,6 +16,7 @@ add_qwqdsp_test(tpt_filters filter/tpt_filters.cpp)
 add_qwqdsp_test(pyin pitch/pyin.cpp)
 add_qwqdsp_test(pmpm pitch/pmpm.cpp)
 add_qwqdsp_test(pitch_algorithms pitch/pitch_algorithms.cpp)
+add_qwqdsp_test(fft spectral/fft.cpp)
 
 if(QWQDSP_USE_EIGEN)
     add_qwqdsp_test(swift_f0 pitch/swift_f0.cpp)

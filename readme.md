@@ -15,11 +15,14 @@
 | 依赖 | 开关 | 说明 |
 |------|------|------|
 | **Eigen3** | `QWQDSP_HAVE_EIGEN`（由外部定义） | 启用 `rls_filter`、`swift_f0` 等（外部提供 Eigen 并负责 include） |
-| **Intel IPP** | `QWQDSP_HAVE_IPP`（由外部定义） | 替换 Ooura FFT 为 IPP 后端（外部提供 IPP 并链接） |
-| **Apple Accelerate** | `QWQDSP_HAVE_ACCELERATE`（由外部定义） | macOS 上替换 Ooura FFT 为 vDSP 后端（外部链接 Accelerate） |
+| **PFFFT** | 默认 | 实数和复数 FFT 后端，由 CMake 目标 `qwqdsp` 自动链接 |
+| **Intel IPP** | `QWQDSP_HAVE_IPP`（由外部定义） | 优先使用 IPP 后端（外部提供 IPP 并链接） |
+| **Apple Accelerate** | `QWQDSP_HAVE_ACCELERATE`（由外部定义） | macOS 上优先使用 vDSP 后端（外部链接 Accelerate） |
 | **SIMDe** | `QWQDSP_HAVE_SIMDE`（由外部定义） | 非 x86 平台模拟 SIMD（头文件直接 include `<x86/avx2.h>` / `<x86/sse4.1.h>`） |
 | **raylib** | `QWQDSP_USE_RAYLIB=ON` | 构建 raylib 依赖的 GUI example（`example/gui`）与 `labs/playing` 实验；raylib 由外部提供 |
 | **matplot++** | `QWQDSP_USE_MATPLOT=ON` | 无头 example 直接出图（如 `example/offline/adaptive`） |
+
+构建前在仓库根目录运行 `git submodule update --init libs/pffft`。手动集成默认 FFT 后端时，需要提供 PFFFT 的头文件并链接其单精度库。
 
 ## files
 

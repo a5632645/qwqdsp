@@ -14,7 +14,27 @@ project(qwqdsp)
 # main library
 add_library(qwqdsp INTERFACE)
 target_include_directories(qwqdsp INTERFACE "include")
-set_target_properties(qwqdsp PROPERTIES CXX_STANDARD 20)
+target_compile_features(qwqdsp INTERFACE cxx_std_20)
+
+function(qwqdsp_add_pffft)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/pffft/CMakeLists.txt")
+        message(FATAL_ERROR "PFFFT is missing. Run git submodule update --init libs/pffft from the qwqdsp repository.")
+    endif()
+
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    set(PFFFT_USE_TYPE_FLOAT ON)
+    set(PFFFT_USE_TYPE_DOUBLE OFF)
+    set(PFFFT_BUILD_TESTS OFF)
+    set(PFFFT_BUILD_BENCHMARKS OFF)
+    set(PFFFT_BUILD_EXAMPLES OFF)
+    set(INSTALL_PFFFT OFF)
+    add_subdirectory(libs/pffft EXCLUDE_FROM_ALL)
+endfunction()
+
+if(NOT TARGET PFFFT::PFFFT)
+    qwqdsp_add_pffft()
+endif()
+target_link_libraries(qwqdsp INTERFACE PFFFT::PFFFT)
 
 # 仅定义编译宏 — 链接由外部 CMake 负责
 if(QWQDSP_USE_EIGEN)

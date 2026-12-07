@@ -1,6 +1,7 @@
 #pragma once
 #include "../spectral/real_fft.hpp"
 #include "pitch.hpp"
+#include <cfloat>
 #include <span>
 #include <vector>
 
