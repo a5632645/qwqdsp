@@ -22,6 +22,7 @@ add_qwqdsp_example(wiener_filter audiofx/wiener_filter.cpp)
 
 # ----- Reverb -----
 add_qwqdsp_example(stretch_reverb audiofx/reverb/stretch_reverb.cpp)
+add_qwqdsp_example(spring_fdn audiofx/reverb/spring_fdn.cpp)
 add_qwqdsp_example(spectral_reverb audiofx/reverb/spectral_reverb.cpp)
 add_qwqdsp_example(reverb audiofx/reverb/reverb.cpp)
 add_qwqdsp_example(conv_noise audiofx/reverb/conv_noise.cpp)
