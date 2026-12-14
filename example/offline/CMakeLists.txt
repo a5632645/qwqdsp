@@ -31,9 +31,6 @@ add_qwqdsp_example(velvet_noise audiofx/reverb/velvet_noise.cpp)
 # ----- Filter -----
 add_qwqdsp_example(any_hilbert filter/any_hilbert.cpp)
 
-# ----- Onset -----
-add_qwqdsp_example(oneset oneset/oneset.cpp)
-
 # ----- Pitch -----
 add_qwqdsp_example(vad pitch/vad.cpp)
 add_qwqdsp_example(pitch_osc pitch/pitch_osc.cpp)

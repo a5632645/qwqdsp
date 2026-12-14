@@ -9,7 +9,6 @@
 #include "raylib.h"
 #include "slider.hpp"
 
-#include "pitch_quantize/pitch_quantizer_rt_gui.hpp"
 #include "pitch_quantize/pitch_quantizer_rt_gui_v2.hpp"
 
 static constexpr float kSampleRate = 48000.0f;
@@ -51,8 +50,8 @@ extern "C" void MaCallback(ma_device* pDevice, void* pOutput, const void* pInput
 // ------------------------------------------------------------
 int main(void) {
     SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow(PitchQuantizerRTGui::kWindowWidth, PitchQuantizerRTGui::kWindowHeight,
-               PitchQuantizerRTGui::kWindowTitle);
+    InitWindow(PitchQuantizerRTGuiV2::kWindowWidth, PitchQuantizerRTGuiV2::kWindowHeight,
+               PitchQuantizerRTGuiV2::kWindowTitle);
     SetTargetFPS(60);
 
     // ──初始化音高量化器 ──
@@ -87,7 +86,7 @@ int main(void) {
 
         // ── 底部提示 ──
         DrawText("right click knob: reset", 8,
-                 PitchQuantizerRTGui::kWindowHeight - 18, 10, Color{80, 80, 90, 255});
+                 PitchQuantizerRTGuiV2::kWindowHeight - 18, 10, Color{80, 80, 90, 255});
 
         EndDrawing();
     }
