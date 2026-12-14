@@ -1,15 +1,14 @@
 # ------------------------------------------------------------
-# 目标构造器：tests / example / labs 三个桶共用
+# 目标构造器：tests / example 两个桶共用
 #
 # 需要调用方先设置 QWQDSP_SRC_DIR 为仓库根（定位 work_dir / support）。
 # 命名规则：目标名 = 桶前缀 + 文件名，产物落在 build 里与源码同构的目录。
 #   qwqdsp-test-<name>     无头测试（自己判定是否通过）
 #   qwqdsp-example-<name>  无头 example（导出 WAV/PNG 给人试听试看）
 #   qwqdsp-example-<name>  GUI example（开 raylib 窗口，见 add_qwqdsp_gui_example）
-#   qwqdsp-lab-<name>      labs 探索程序
 # ------------------------------------------------------------
 
-# ----- 无头：test / example / lab 共用的骨架 -----
+# ----- 无头：test / example 共用的骨架 -----
 function(_qwqdsp_headless prefix folder name code_file)
     set(multiValueArgs EXTRA_LIBS)
     cmake_parse_arguments(ARG "" "" "${multiValueArgs}" ${ARGN})
@@ -41,13 +40,6 @@ endfunction()
 # ------------------------------------------------------------
 function(add_qwqdsp_example name code_file)
     _qwqdsp_headless(qwqdsp-example qwqdsp-examples ${name} ${code_file} ${ARGN})
-endfunction()
-
-# ------------------------------------------------------------
-# labs 探索程序
-# ------------------------------------------------------------
-function(add_qwqdsp_lab name code_file)
-    _qwqdsp_headless(qwqdsp-lab qwqdsp-labs ${name} ${code_file} ${ARGN})
 endfunction()
 
 # ------------------------------------------------------------

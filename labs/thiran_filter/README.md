@@ -13,7 +13,7 @@
 - `zhang_bandpass.py`：Zhang 带通设计器、自检与扫描图。
 - `explore_scan.py` / `bessel_cheby2_scan.py` / `thiran_cutoff_scan.py`：上述三份笔记对应的脚本，图都写在 `output/`。
 - `thiran_cutoff_design.py`：指定截止频率的设计器（解 $\beta$ 的方程 + 闭式解 + 自检），`thiran_cutoff_scan.py` 用它出扫描图。
-- `allpass.cpp` / `allpole.cpp` / `zero_pole.cpp` / `thiran.hpp` / `thiran_check.py`：Thiran 研究里带断言的 C++ 探针与交叉验证脚本。
+- `thiran_check.py`：与 C++ 测试的 dump 逐点交叉验证的脚本。三个带断言的 C++ 测试在 `tests/filter/`（`thiran_allpass` / `thiran_allpole` / `thiran_zero_pole`），由 ctest 运行。
 
 Thiran 设计法解决的是「用递归滤波器近似分数延迟 D = n + δ 样本」的问题，闭式解只有这一个。
 它有两种用法：把多项式 A(z) 整体看作分母得到**全极点**低通，把 A(z) 的镜像当作分子得到**全通**。
@@ -128,15 +128,15 @@ python labs/thiran_filter/explore_scan.py     # 图输出到 labs/thiran_filter/
 ## 运行
 
 ```sh
-cmake --build build --config Debug --target qwqdsp-lab-thiran_allpass qwqdsp-lab-thiran_allpole qwqdsp-lab-thiran_zero_pole
-build/qwqdsp/labs/Debug/qwqdsp-lab-thiran_allpass.exe > temp/pass.txt
-build/qwqdsp/labs/Debug/qwqdsp-lab-thiran_allpole.exe > temp/pole.txt
-build/qwqdsp/labs/Debug/qwqdsp-lab-thiran_zero_pole.exe
+cmake --build build --config Debug --target qwqdsp-test-thiran_allpass qwqdsp-test-thiran_allpole qwqdsp-test-thiran_zero_pole
+build/qwqdsp/tests/Debug/qwqdsp-test-thiran_allpass.exe > temp/pass.txt
+build/qwqdsp/tests/Debug/qwqdsp-test-thiran_allpole.exe > temp/pole.txt
+build/qwqdsp/tests/Debug/qwqdsp-test-thiran_zero_pole.exe
 python qwqdsp/labs/thiran_filter/thiran_check.py temp/pass.txt temp/pole.txt
 python qwqdsp/labs/thiran_filter/zero_pole_lowpass.py
 python qwqdsp/labs/thiran_filter/allpole_bandpass.py
 python qwqdsp/labs/thiran_filter/zhang_bandpass.py
 ```
 
-两个探针各自带自检（性质断言），全通过时退出码 0 并打印 `failures: 0`；
+三个测试各自带自检（性质断言），全通过时退出码 0 并打印 `failures: 0`（也可直接 `ctest -R thiran`）；
 检查脚本用 numpy 独立复刻公式与直流群延迟，与 dump 逐点比对（315 个系数点差 0，90 个直流群延迟点最大差 2.8e-14）。

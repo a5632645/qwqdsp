@@ -82,7 +82,8 @@ public:
     }
 private:
     void CheckAlasing() noexcept {
-        if (w_ == 0.0f && n_ != set_n_) {
+        // w_ 尚未设置时无法做混叠夹取；此时按请求阶数原样使用。
+        if (w_ == 0.0f) {
             n_ = set_n_;
             UpdateA();
         }
@@ -206,7 +207,8 @@ public:
     }
 private:
     void CheckAlasing() noexcept {
-        if (w_ == 0.0f && n_ != set_n_) {
+        // w_ 尚未设置时无法做混叠夹取；此时按请求阶数原样使用。
+        if (w_ == 0.0f) {
             n_ = set_n_;
             UpdateA();
         }

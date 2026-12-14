@@ -17,6 +17,7 @@ target_compile_definitions(qwqdsp-example-pghi_stretch PRIVATE
 add_qwqdsp_example(pitch_shift audiofx/pitch_shift.cpp)
 add_qwqdsp_example(pitch_quantizers audiofx/pitch_quantizers.cpp)
 add_qwqdsp_example(piwarp audiofx/piwarp.cpp)
+add_qwqdsp_example(piwarp5_comb audiofx/piwarp5_comb.cpp)
 add_qwqdsp_example(resample audiofx/resample.cpp)
 add_qwqdsp_example(wiener_filter audiofx/wiener_filter.cpp)
 
@@ -30,10 +31,12 @@ add_qwqdsp_example(velvet_noise audiofx/reverb/velvet_noise.cpp)
 
 # ----- Filter -----
 add_qwqdsp_example(any_hilbert filter/any_hilbert.cpp)
+add_qwqdsp_example(lp2bp_noise filter/lp2bp/noise.cpp)
 
 # ----- Pitch -----
 add_qwqdsp_example(vad pitch/vad.cpp)
 add_qwqdsp_example(pitch_osc pitch/pitch_osc.cpp)
+add_qwqdsp_example(pmpm-vs-pyin pitch/pmpm_vs_pyin.cpp)
 add_qwqdsp_example(pyin-vis pitch/pyin_vis.cpp EXTRA_LIBS qwqdsp_support_stb_image)
 
 if(QWQDSP_USE_EIGEN)
@@ -42,6 +45,10 @@ endif()
 
 # ----- Spectral -----
 add_qwqdsp_example(dft_filter_bank spectral/dft_filter_bank.cpp)
+add_qwqdsp_example(fold spectral/fold.cpp)
+
+# ----- Synth -----
+add_qwqdsp_example(stupid_resynthsis synth/stupid_resynthsis.cpp)
 
 # ----- Adaptive -----
 # 需要 matplot++（外层 CMake 里 add_subdirectory + 置 QWQDSP_USE_MATPLOT）

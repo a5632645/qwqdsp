@@ -12,11 +12,25 @@ add_qwqdsp_test(iir_design_ivantsov filter/iir_design_ivantsov.cpp)
 add_qwqdsp_test(iir_design_shelf filter/iir_design_shelf.cpp)
 add_qwqdsp_test(halfband_allpass_ovs filter/halfband_allpass_ovs.cpp)
 add_qwqdsp_test(tpt_filters filter/tpt_filters.cpp)
+add_qwqdsp_test(biquad filter/biquad.cpp)
+add_qwqdsp_test(fir_design filter/fir_design.cpp)
+add_qwqdsp_test(minimum_phase_fir filter/minimum_phase_fir.cpp)
+add_qwqdsp_test(residual_chebyshev filter/residual_chebyshev.cpp)
+add_qwqdsp_test(reverse_iir filter/reverse_iir.cpp)
+add_qwqdsp_test(thiran_allpass filter/thiran_allpass.cpp)
+add_qwqdsp_test(thiran_allpole filter/thiran_allpole.cpp)
+add_qwqdsp_test(thiran_zero_pole filter/thiran_zero_pole.cpp)
+
+add_qwqdsp_test(convolution fx/convolution.cpp)
 
 add_qwqdsp_test(pyin pitch/pyin.cpp)
 add_qwqdsp_test(pmpm pitch/pmpm.cpp)
 add_qwqdsp_test(pitch_algorithms pitch/pitch_algorithms.cpp)
 add_qwqdsp_test(fft spectral/fft.cpp)
+add_qwqdsp_test(fft_interpolation spectral/fft_interpolation.cpp)
+add_qwqdsp_test(ifft_random_phase spectral/ifft_random_phase.cpp)
+
+add_qwqdsp_test(dsf synth/dsf.cpp)
 
 if(QWQDSP_USE_EIGEN)
     add_qwqdsp_test(swift_f0 pitch/swift_f0.cpp)
@@ -27,8 +41,8 @@ add_qwqdsp_test(minimax_sine oneset/minimax_sine_test.cpp)
 # ------------------------------------------------------------
 # 慢测试打 slow 标签
 #
-# 收尾默认只跑快集：`ctest -LE slow`（实测 7 例 ≈ 6 s），跑全量留给交付/大改前。
-# 口径：单例 Debug 下 > 5 s 就登记进来。目前 swift_f0 ≈ 33–37 s，占全部测试时间的 ~85%
+# 收尾默认只跑快集：`ctest -LE slow`（实测 24 例 ≈ 7 s），跑全量留给交付/大改前。
+# 口径：单例 Debug 下 > 5 s 就登记进来。目前 swift_f0 ≈ 33–37 s，占全部测试时间的 ~80%
 #（Debug 下跑神经网络推理，与输入长度无关——它用的是 1 秒合成正弦）。
 # 改了对应子系统时仍要单独跑：`ctest -R swift_f0`。
 # ------------------------------------------------------------

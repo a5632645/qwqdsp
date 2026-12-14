@@ -1,9 +1,27 @@
-#include <cmath>
-#include <complex>
-#include <numbers>
+// 切比雪夫原型的「级联」与「部分分式并联」实现必须给出同一条脉冲响应。
 #include <qwqdsp/convert.hpp>
 #include <qwqdsp/filter/biquad.hpp>
 #include <qwqdsp/spectral/real_fft_adv.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <format>
+#include <iostream>
+#include <numbers>
+#include <string_view>
+
+namespace {
+int g_failures = 0;
+
+void Check(bool ok, std::string_view what, double got, double limit) {
+    if (!ok) {
+        ++g_failures;
+        std::cout << std::format("  FAIL {}: got {:.3e}, limit {:.3e}\n", what, got, limit);
+    }
+}
+} // namespace
 
 int main() {
     constexpr int N = 4;
@@ -109,4 +127,28 @@ int main() {
         g1[i] = qwqdsp::convert::Gain2Db<-200.0f>(g1[i]);
         g2[i] = qwqdsp::convert::Gain2Db<-200.0f>(g2[i]);
     }
+
+    // 级联与并联是同一传递函数的两种实现：在传递函数仍有意义的频段内必须逐点一致。
+    double max_dev_band = 0.0;
+    double pass_max = -1000.0;
+    double pass_min = 1000.0;
+    for (int i = 0; i < kIrLen / 2 + 1; ++i) {
+        if (g1[i] > -60.0f) {
+            max_dev_band = std::max(max_dev_band, std::abs(static_cast<double>(g1[i]) - g2[i]));
+        }
+        if (i <= 128) {
+            pass_max = std::max(pass_max, static_cast<double>(g1[i]));
+            pass_min = std::min(pass_min, static_cast<double>(g1[i]));
+        }
+    }
+    Check(max_dev_band < 1e-2, "级联与并联的频响一致 (dB)", max_dev_band, 1e-2);
+    Check(std::abs(pass_max) < 0.05, "通带峰值应为 0 dB", pass_max, 0.05);
+    Check(std::abs(pass_min + 6.0) < 0.1, "通带谷值应为 −6 dB", pass_min + 6.0, 0.1);
+
+    if (g_failures != 0) {
+        std::cout << std::format("{} failure(s)\n", g_failures);
+        return 1;
+    }
+    std::cout << "PASS\n";
+    return 0;
 }

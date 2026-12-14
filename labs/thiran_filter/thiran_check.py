@@ -3,15 +3,15 @@
 thiran_check.py
 ===============
 
-用 numpy 独立复刻 Thiran 两种形式的系数公式与直流群延迟，逐点比对两个 C++ 探针的 dump。
+用 numpy 独立复刻 Thiran 两种形式的系数公式与直流群延迟，逐点比对 C++ 测试的 dump。
 
 - 全通形式：a_k = (-1)^k C(n,k) * prod_{i=0..n} (d+i)/(d+k+i)，H(z) = z^-n A(1/z)/A(z)
 - 全极点形式：a_k = (-1)^k C(n,k) * prod_{i=0..n} (2d+i)/(2d+k+i)，H(z) = 1/A(z)
 
-用法（dump 就是探针的 stdout）：
+用法（dump 就是 tests/filter/thiran_* 的 stdout）：
 
-    qwqdsp-lab-thiran_allpass.exe > pass.txt
-    qwqdsp-lab-thiran_allpole.exe > pole.txt
+    build/qwqdsp/tests/Debug/qwqdsp-test-thiran_allpass.exe > pass.txt
+    build/qwqdsp/tests/Debug/qwqdsp-test-thiran_allpole.exe > pole.txt
     python thiran_check.py pass.txt pole.txt
 """
 

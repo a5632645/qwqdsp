@@ -126,27 +126,12 @@ TDF2 最快；级联约慢 1.14 倍；两个结构性 LP2BP 慢约 1.7–1.8 倍
 
 ## 6. 复现
 
-量化实验是普通 lab target，不依赖 Google Benchmark：
+量化与结构实验是普通 example target：
 
 ```text
-cmake --build build --config Release --target qwqdsp-lab-lp2bp_noise
+cmake --build build --config Release --target qwqdsp-example-lp2bp_noise
 ```
 
-按 CMake 输出目录运行生成的 `qwqdsp-lab-lp2bp_noise`。
+按 CMake 输出目录运行生成的 `qwqdsp-example-lp2bp_noise`。
 
-速度基准是独立实验文件，**不加入任何 CMake target**，因为 qwqdsp 本身不依赖 Google Benchmark。需要时手动编译：
-
-```text
-clang++ -std=c++20 -O3 -DNDEBUG -mavx \
-  -D_DLL -D_MT -Xclang --dependent-lib=msvcrt \
-  -Iqwqdsp/include -Ibenchmark/include \
-  qwqdsp/labs/filter/lp2bp/bench.cpp \
-  build/benchmark/src/Release/benchmark.lib -lshlwapi \
-  -o lp2bp-benchmark.exe
-```
-
-运行时建议：
-
-```text
-lp2bp-benchmark --benchmark_repetitions=10 --benchmark_report_aggregates_only=true --benchmark_min_time=1s
-```
+§4 的速度数据来自一个 Google Benchmark 实验文件，qwqdsp 不依赖 Google Benchmark，因此该文件已从仓库移除；表内数值保留作为历史记录，需要复测时按同一结构重写基准即可。
