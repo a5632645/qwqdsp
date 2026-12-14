@@ -150,7 +150,7 @@ def report(b, a, w, name: str, d0, d1) -> None:
     """打印一种规则的重建结果：复频响最大偏差、重建零点的模。"""
     ref = tf_response(b, a, w)
     got, _ = response(d0, d1, w)
-    brec, _, _ = reconstruct(d0, d1)
+    brec, _ = reconstruct(d0, d1)
     z_rec = np.roots(brec) if brec.size > 1 else np.array([])
     dev = np.max(np.abs(np.abs(z_rec) - 1.0)) if z_rec.size else 0.0
     print(f"  {name:>14}: max|dH| = {np.max(np.abs(got - ref)):.3e}   "

@@ -39,7 +39,6 @@ import numpy as np
 from tf2ca import (
     allpass_flatness,
     allpass_response,
-    bc_antisymmetric_sqrt,
     design,
     max_response_error,
     reconstruct,
@@ -72,15 +71,13 @@ def describe_chain(name: str, d: np.ndarray) -> None:
 
 def report(b: np.ndarray, a: np.ndarray, d0: np.ndarray, d1: np.ndarray) -> None:
     """校验并打印分解结果。"""
-    b_hat, a_hat, bc = reconstruct(d0, d1)
+    b_hat, a_hat = reconstruct(d0, d1)
     err = max_response_error(b, a, d0, d1)
     flat = allpass_flatness(d0, d1)
     print(f"  频响最大偏差 |H_allpass - H_direct| = {err:.3e}")
     print(f"  全通链平坦度 max||A_i|-1|          = {flat:.3e}")
     print(f"  还原分母/分子最大偏差              = "
           f"{max(np.max(np.abs(a_hat / a_hat[0] - a / a[0])), np.max(np.abs(b_hat - b))):.3e}")
-    print(f"  互补分子 B_c 系数（反镜像，c[k] = -c[n-k]）:")
-    print(f"    {np.array2string(bc, precision=6, suppress_small=True)}")
 
 
 def validate_reference() -> None:
@@ -140,7 +137,6 @@ def plot(b, a, d0, d1, out: Path) -> None:
     lp, hp = response(d0, d1, w)
     a0 = allpass_response(d0, w)
     a1 = allpass_response(d1, w)
-    bc = bc_antisymmetric_sqrt(b, a)
 
     fig, ax = plt.subplots(2, 3, figsize=(16, 8.5))
 

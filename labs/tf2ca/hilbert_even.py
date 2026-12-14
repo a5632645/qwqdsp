@@ -126,10 +126,11 @@ def halfband_design(order: int, rs_db: float) -> dict:
     if not (0.0 < Wp < 0.5):
         raise ValueError(f"闭式 Wp={Wp} 越界（rs={rs_db} dB / N={order} 超出双精度可表示范围）")
     b, a = sg.ellip(order, rp, rs_db, Wp)
-    _, poles, _ = sg.ellip(order, rp, rs_db, Wp, output="zpk")
+    zeros, poles, gain = sg.ellip(order, rp, rs_db, Wp, output="zpk")
     rho2 = np.sort(np.abs(poles[poles.imag > 0]) ** 2)
     return {"b": b, "a": a, "rp": rp, "rs": float(rs_db), "Wp": Wp, "k": k,
-            "rho2": rho2, "poles": np.asarray(poles)}
+            "rho2": rho2, "zeros": np.asarray(zeros), "poles": np.asarray(poles),
+            "gain": gain}
 
 
 def halfband_report(d: dict) -> dict:
@@ -173,8 +174,14 @@ def complex_split(b: np.ndarray, a: np.ndarray, poles=None):
     poles = np.asarray(poles) if poles is not None else np.roots(a)
     upper = sorted((pp for pp in poles if pp.imag > tol), key=abs)
     scale = float(np.max(np.abs(b)))
+    # Exhaustive search is exponential; for large halfbands the |p|-alternating
+    # split (bit k = 1 for even k) is the known optimum.
+    candidate_bits = (
+        [sum(1 << k for k in range(0, len(upper), 2))]
+        if len(upper) > 12 else range(1 << len(upper))
+    )
     best = None
-    for bits in range(1 << len(upper)):
+    for bits in candidate_bits:
         s1 = [pp if (bits >> k) & 1 else np.conj(pp) for k, pp in enumerate(upper)]
         s2 = [np.conj(pp) for pp in s1]
         d1, d2 = np.poly(s1), np.poly(s2)
@@ -473,7 +480,8 @@ def main(argv: list[str] | None = None) -> None:
     guard = max(0.05, 0.5 - d["Wp"])          # 保护带按设计的过渡带宽度自适应
     h_exact = alpha * chain_response_poles(p1r, w) + np.conj(alpha) * chain_response_poles(p2r, w)
     st = band_stats(h_exact, w, guard)
-    h_target = sg.freqz(b, a, worN=w - np.pi / 2)[1]          # 目标 = 旋转后的半带
+    # 目标 = 旋转后的半带。用 zpk 求值，避免高阶 b/a 多项式求值的条件数误差。
+    h_target = sg.freqz_zpk(d["zeros"], d["poles"], d["gain"], worN=w - np.pi / 2)[1]
     bd = 20 * np.log10(np.maximum(np.abs(h_exact), 1e-30))
     if not conj_ok:
         print()

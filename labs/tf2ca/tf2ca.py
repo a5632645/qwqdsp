@@ -28,38 +28,14 @@ Q-Factor）滤波器「一个滤波器加一个加法」实现的理论基础。
 3. 归一化到 H(1)=1。
    ``butter`` / ``cheby1`` / ``cheby2`` / ``ellip`` 的输出天然满足 2、3。
 
-令 B_c 为互补高通的分子，则
-
-    B + B_c = N0*D1 ,   B - B_c = N1*D0
-
-两者相乘即得
-
-    B_c^2 = B^2 - A*A^#          （A^# = A 的镜像多项式）
-
-B_c 满足**反镜像对称** ``c[k] == -c[n-k]``（奇数阶，故 B_c(1)=0）。
-
-极点分组
---------
-对 A 的极点 p（互异、单根）：
-
-    p 属于 D0  <=>  B_c(p) = +B(p)
-    p 属于 D1  <=>  B_c(p) = -B(p)
-
-等价地 ``D0 = A / gcd(A, B+B_c)``、``D1 = A / gcd(A, B-B_c)``。
-
-工程上对 butter/cheby1/cheby2/ellip 四族，规则可以简化为：
+工程上对 butter/cheby1/cheby2/ellip 四族，极点分组规则是：
 
     把 A 的所有极点按模 |p| 升序排列（1 个实极点 + (n-1)/2 个共轭对），
     逐个（共轭对整体）交替分配到两条链。
 
 实极点所在的链阶数为奇数。**注意不是按幅角交替**（见 README 中 cheby2 的反例）。
-
-本模块提供两种实现：
-
-- :func:`split_by_radius` —— 上面的工程规则，数值稳健，适合四族经典设计，
-  与 MATLAB ``tf2ca`` 发布样例、EMQF ``apellip_du`` 的 beta 排序交替完全一致。
-- :func:`split_by_bc`    —— 精确的代数判据，对任意可分解滤波器成立；但窄带
-  高阶时 ``B^2 - A*A^#`` 会发生消位误差，见 README。
+本模块实现 :func:`split_by_radius`，与 MATLAB ``tf2ca`` 发布样例、
+EMQF ``apellip_du`` 的 beta 排序交替完全一致。
 """
 from __future__ import annotations
 
@@ -108,7 +84,7 @@ def allpass_from_denoms(denoms: list[np.ndarray]) -> np.ndarray:
 
 
 # ------------------------------------------------------------
-# 方法一：按极点模长交替（工程规则）
+# 按极点模长交替（工程规则）
 # ------------------------------------------------------------
 
 
@@ -126,83 +102,18 @@ def split_by_radius(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 # ------------------------------------------------------------
-# 方法二：精确代数判据
-# ------------------------------------------------------------
-
-
-def bc_antisymmetric_sqrt(b: np.ndarray, a: np.ndarray) -> np.ndarray:
-    """求反镜像分子 B_c，满足 ``B_c^2 = B^2 - A*A^#``。
-
-    设 ``c`` 为 B_c 的降幂系数，则 ``c[k] = -c[n-k]``。对 ``k <= (n-1)/2``
-    的系数方程 ``(c*c)[k] == R[k]`` 是**下三角**的，可逐项递推：
-
-        c[0] = sqrt(R[0])
-        c[k] = ( R[k] - sum_{i=1}^{k-1} c[i]*c[k-i] ) / (2*c[0])
-
-    其余系数由反镜像对称补出，且 ``k > (n-1)/2`` 的方程自动成立。
-    """
-    b = np.asarray(b, dtype=float)
-    a = np.asarray(a, dtype=float)
-    n = a.size - 1
-    if n % 2 != 1:
-        raise ValueError("阶数必须为奇数")
-    r = np.convolve(b, b) - np.convolve(a, a[::-1])
-    m = (n - 1) // 2
-    c = np.zeros(n + 1)
-    c[0] = np.sqrt(r[0])
-    for k in range(1, m + 1):
-        acc = sum(c[i] * c[k - i] for i in range(1, k))
-        c[k] = (r[k] - acc) / (2.0 * c[0])
-    for k in range(n - m, n + 1):
-        c[k] = -c[n - k]
-    return c
-
-
-def split_by_bc(b: np.ndarray, a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """精确判据：用 B_c(p) 与 B(p) 的符号决定每个极点节点归哪条链。
-
-    对任意可分解的低通都成立；但窄带/高阶时 ``B^2 - A*A^#`` 存在消位误差，
-    精度不如 :func:`split_by_radius`。
-    """
-    b = np.asarray(b, dtype=float)
-    a = np.asarray(a, dtype=float)
-    c = bc_antisymmetric_sqrt(b, a)
-    d = [np.array([1.0]), np.array([1.0])]
-    for node in sections(a):
-        p = node["poles"][0]
-        bc_p = np.polyval(c, p)
-        b_p = np.polyval(b, p)
-        idx = 0 if abs(bc_p - b_p) < abs(bc_p + b_p) else 1
-        d[idx] = np.convolve(d[idx], node["poly"])
-    return d[0], d[1]
-
-
-# ------------------------------------------------------------
 # 主入口 / 校验
 # ------------------------------------------------------------
 
 
-def tf2ca(b: np.ndarray, a: np.ndarray, method: str = "radius") -> tuple[np.ndarray, np.ndarray]:
-    """把低通 ``b/a`` 分解为两条全通链的分母 (D0, D1)。
+def reconstruct(d0: np.ndarray, d1: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """由 (D0, D1) 还原 (B, A)。
 
-    :param method: ``"radius"``（默认，四族经典设计）或 ``"bc"``（通用精确）。
-    """
-    if method == "radius":
-        return split_by_radius(a)
-    if method == "bc":
-        return split_by_bc(b, a)
-    raise ValueError(f"未知方法: {method}")
-
-
-def reconstruct(d0: np.ndarray, d1: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """由 (D0, D1) 还原 (B, A, B_c)。
-
-    其中 ``B = (N0*D1 + N1*D0)/2``、``B_c = (N0*D1 - N1*D0)/2``、``A = D0*D1``。
+    其中 ``B = (N0*D1 + N1*D0)/2``、``A = D0*D1``。
     """
     n0, n1 = np.asarray(d0)[::-1], np.asarray(d1)[::-1]
     b = (np.convolve(n0, d1) + np.convolve(n1, d0)) / 2.0
-    bc = (np.convolve(n0, d1) - np.convolve(n1, d0)) / 2.0
-    return b, np.convolve(d0, d1), bc
+    return b, np.convolve(d0, d1)
 
 
 def zfreq(poly: np.ndarray, w: np.ndarray) -> np.ndarray:

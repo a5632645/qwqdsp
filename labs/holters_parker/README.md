@@ -82,7 +82,6 @@ BBD 就是一个**定长、可变采样率**的延迟线。输入侧要先从音
 | `plot_resample_spectrum.py` | 三个比率的输入/输出频谱（用仓库真实 `BestCoeffs` 的系数 + 模型） |
 | `NonIntegerSRC_notes.md` | NonIntegerSRC 源码阅读笔记：与论文公式的映射、系数核对、失效点、实测 |
 | `noninteger_src_repro.py` | 上面笔记的复现脚本（NonIntegerSRC 数值路径的逐行复刻 + 行为测量） |
-| `audio_developer_guide.md` | 面向普通音频开发者的 Holters–Parker 任意倍重采样算法总结与实战避坑指南 |
 | `output/` | 生成的图片（本地，不在版本管理内） |
 | `README.md` | 本文件 |
 
