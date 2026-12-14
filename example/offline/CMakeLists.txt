@@ -47,9 +47,6 @@ endif()
 add_qwqdsp_example(dft_filter_bank spectral/dft_filter_bank.cpp)
 add_qwqdsp_example(fold spectral/fold.cpp)
 
-# ----- Synth -----
-add_qwqdsp_example(stupid_resynthsis synth/stupid_resynthsis.cpp)
-
 # ----- Adaptive -----
 # 需要 matplot++（外层 CMake 里 add_subdirectory + 置 QWQDSP_USE_MATPLOT）
 if(QWQDSP_USE_MATPLOT)

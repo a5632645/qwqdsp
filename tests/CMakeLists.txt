@@ -36,7 +36,7 @@ if(QWQDSP_USE_EIGEN)
     add_qwqdsp_test(swift_f0 pitch/swift_f0.cpp)
 endif()
 
-add_qwqdsp_test(minimax_sine oneset/minimax_sine_test.cpp)
+add_qwqdsp_test(minimax_sine minimax_sine_test.cpp)
 
 # ------------------------------------------------------------
 # 慢测试打 slow 标签
