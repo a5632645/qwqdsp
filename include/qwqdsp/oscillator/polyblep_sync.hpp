@@ -15,9 +15,11 @@ public:
     static constexpr size_t kDelay = static_cast<size_t>(TCoeff::kHalfLen);
     static constexpr size_t kDelaySize = 16;
     static constexpr size_t kDelayMask = kDelaySize - 1;
+    static constexpr float kInvHalfLen = 1.0f / TCoeff::kHalfLen;
 
     void SetFreq(float f, float fs) noexcept {
         phase_inc_ = f / fs;
+        phase_inc_inv_ = fs / f;
     }
 
     void SetPWM(float width) noexcept {
@@ -32,7 +34,7 @@ public:
         phase_ += phase_inc_;
         if (phase_ > 1) {
             phase_ -= 1;
-            AddBlep(wpos_, phase_ / phase_inc_, -1);
+            AddBlep(wpos_, phase_ * phase_inc_inv_, -1);
         }
         buffer_[wpos_] += NaiveSaw(phase_);
         float out = buffer_[rpos_];
@@ -46,7 +48,7 @@ public:
         phase_ += phase_inc_;
         if (phase_ > 1) {
             phase_ -= 1;
-            float self_reset_samples_before = phase_ / phase_inc_;
+            float self_reset_samples_before = phase_ * phase_inc_inv_;
             // 无硬同步或者硬同步发生在溢出之后
             if (!reset || self_reset_samples_before > sync_samples_before) {
                 AddBlep(wpos_, self_reset_samples_before, -1);
@@ -78,14 +80,14 @@ public:
         phase_ += phase_inc_;
         if (!high && phase_ > 1) {
             phase_ -= 1;
-            auto t = phase_ / phase_inc_;
+            auto t = phase_ * phase_inc_inv_;
             if (!reset || t > sync_frac_samples_before) {
                 AddBlep(wpos_, t, 1);
                 high = true;
             }
         }
         if (high && phase_ > pwm_) {
-            auto t = (phase_ - pwm_) / phase_inc_;
+            auto t = (phase_ - pwm_) * phase_inc_inv_;
             if (!reset || t > sync_frac_samples_before) {
                 AddBlep(wpos_, t, -1);
                 high = false;
@@ -93,7 +95,7 @@ public:
         }
         if (!high && phase_ > 1) {
             phase_ -= 1;
-            auto t = phase_ / phase_inc_;
+            auto t = phase_ * phase_inc_inv_;
             if (!reset || t > sync_frac_samples_before) {
                 AddBlep(wpos_, t, 1);
                 high = true;
@@ -106,7 +108,7 @@ public:
 
             auto tphase = phase_inc_ * sync_frac_samples_before;
             if (tphase > pwm_) {
-                auto t = (tphase - pwm_) / phase_inc_;
+                auto t = (tphase - pwm_) * phase_inc_inv_;
                 AddBlep(wpos_, t, -1);
             }
         }
@@ -123,15 +125,15 @@ public:
         float last_phase = phase_;
         phase_ += phase_inc_;
         if (last_phase < pwm_ && phase_ > pwm_) {
-            float t = (phase_ - pwm_) / phase_inc_;
+            float t = (phase_ - pwm_) * phase_inc_inv_;
             AddBlep(wpos_, t, -1.0f);
         }
         if (phase_ > 1) {
             phase_ -= 1;
-            float t = phase_ / phase_inc_;
+            float t = phase_ * phase_inc_inv_;
             AddBlep(wpos_, t, 1.0f);
             if (phase_ > pwm_) {
-                t = (phase_ - pwm_) / phase_inc_;
+                t = (phase_ - pwm_) * phase_inc_inv_;
                 AddBlep(wpos_, t, -1.0f);
             }
         }
@@ -182,14 +184,14 @@ public:
         phase_ += phase_inc_;
         if (!high && phase_ > 1) {
             phase_ -= 1;
-            auto t = phase_ / phase_inc_;
+            auto t = phase_ * phase_inc_inv_;
             if (!reset || t > sync_frac_samples_before) {
                 AddBlamp(wpos_, t, -8 * phase_inc_);
                 high = true;
             }
         }
         if (high && phase_ > 0.5f) {
-            auto t = (phase_ - 0.5f) / phase_inc_;
+            auto t = (phase_ - 0.5f) * phase_inc_inv_;
             if (!reset || t > sync_frac_samples_before) {
                 AddBlamp(wpos_, t, 8 * phase_inc_);
                 high = false;
@@ -197,7 +199,7 @@ public:
         }
         if (!high && phase_ > 1) {
             phase_ -= 1;
-            auto t = phase_ / phase_inc_;
+            auto t = phase_ * phase_inc_inv_;
             if (!reset || t > sync_frac_samples_before) {
                 AddBlamp(wpos_, t, -8 * phase_inc_);
                 high = true;
@@ -214,7 +216,7 @@ public:
 
             auto tphase = phase_inc_ * sync_frac_samples_before;
             if (tphase > 0.5f) {
-                auto t = (tphase - 0.5f) / phase_inc_;
+                auto t = (tphase - 0.5f) * phase_inc_inv_;
                 AddBlamp(wpos_, t, 8 * phase_inc_);
             }
             phase_ = tphase;
@@ -233,18 +235,18 @@ public:
         phase_ += phase_inc_;
         if (!high && phase_ > 1) {
             phase_ -= 1;
-            auto t = phase_ / phase_inc_;
+            auto t = phase_ * phase_inc_inv_;
             AddBlamp(wpos_, t, -8 * phase_inc_);
             high = true;
         }
         if (high && phase_ > 0.5f) {
-            auto t = (phase_ - 0.5f) / phase_inc_;
+            auto t = (phase_ - 0.5f) * phase_inc_inv_;
             AddBlamp(wpos_, t, 8 * phase_inc_);
             high = false;
         }
         if (!high && phase_ > 1) {
             phase_ -= 1;
-            auto t = phase_ / phase_inc_;
+            auto t = phase_ * phase_inc_inv_;
             AddBlamp(wpos_, t, -8 * phase_inc_);
             high = true;
         }
@@ -276,9 +278,10 @@ private:
         return naive_tri;
     }
 
-    static constexpr float Blamp(float t, float dt) noexcept {
-        auto t1 = std::min(t / dt, TCoeff::kHalfLen);
-        auto t2 = std::min((1.0f - t) / dt, TCoeff::kHalfLen);
+    static constexpr float Blamp(float t, float inv_dt) noexcept {
+        float const scale = inv_dt * kInvHalfLen;
+        float const t1 = std::min(t * scale, 1.0f);
+        float const t2 = std::min((1.0f - t) * scale, 1.0f);
         return TCoeff::GetBlampHalf(t1) + TCoeff::GetBlampHalf(t2);
     }
 
@@ -290,30 +293,31 @@ private:
      */
     void AddBlep(size_t buffer_idx, float frac_samples_before, float scale) noexcept {
         size_t begin_idx = buffer_idx - kDelay;
-        float x = frac_samples_before - kDelay;
+        float x = (frac_samples_before - static_cast<float>(kDelay)) * kInvHalfLen;
         for (size_t i = 0; i < 2 * kDelay; ++i) {
             begin_idx &= kDelayMask;
-            float t = std::clamp(x, -TCoeff::kHalfLen, TCoeff::kHalfLen);
+            float t = std::clamp(x, -1.0f, 1.0f);
             buffer_[begin_idx] -= scale * std::copysign(TCoeff::GetBlepHalf(std::abs(t)), t);
             ++begin_idx;
-            x += 1.0f;
+            x += kInvHalfLen;
         }
     }
 
     void AddBlamp(size_t buffer_idx, float frac_samples_before, float scale) noexcept {
         size_t begin_idx = buffer_idx - kDelay;
-        float x = frac_samples_before - kDelay;
+        float x = (frac_samples_before - static_cast<float>(kDelay)) * kInvHalfLen;
         for (size_t i = 0; i < 2 * kDelay; ++i) {
             begin_idx &= kDelayMask;
-            float t = std::clamp(x, -TCoeff::kHalfLen, TCoeff::kHalfLen);
+            float t = std::clamp(x, -1.0f, 1.0f);
             buffer_[begin_idx] += scale * TCoeff::GetBlampHalf(std::abs(t));
             ++begin_idx;
-            x += 1.0f;
+            x += kInvHalfLen;
         }
     }
 
     float phase_{};
     float phase_inc_{0.011f};
+    float phase_inc_inv_{1.0f / 0.011f};
     float pwm_{};
 
     float buffer_[kDelaySize]{};
