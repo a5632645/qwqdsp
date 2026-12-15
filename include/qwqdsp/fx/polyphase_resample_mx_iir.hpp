@@ -49,9 +49,9 @@ concept CMxIirCoeff = requires {
 
 // Built-in prime-M presets, all targeting >= 100 dB stopband attenuation.
 // Frequency x = omega/pi is normalized to the high-rate Nyquist.
-// Symmetric masks use passband [0,(1-w)/M] and stopband [(1+w)/M,1].
+// Symmetric masks use passband [0,(1-transition)/M] and stopband [(1+transition)/M,1] around 1/M.
 // Coefficients are emitted from the search results as exact float32 constants.
-// M=3, w=0.3, Rp=0.1 dB, Rs=100 dB; pass=[0,0.233333], stop=[0.433333,1]
+// M=3, transition=0.3, Rp=0.1 dB, Rs=100 dB; pass=[0,0.233333], stop=[0.433333,1]
 struct Chain3x100W30 {
     static constexpr std::size_t kM = 3;
     static constexpr std::array<std::size_t, 4> kBranchOffsets{0, 6, 12, 17};
@@ -76,7 +76,7 @@ struct Chain3x100W30 {
     }};
 };
 
-// M=3, w=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.266667], stop=[0.4,1]
+// M=3, transition=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.266667], stop=[0.4,1]
 struct Chain3x100W20 {
     static constexpr std::size_t kM = 3;
     static constexpr std::array<std::size_t, 4> kBranchOffsets{0, 4, 9, 14};
@@ -98,7 +98,7 @@ struct Chain3x100W20 {
     }};
 };
 
-// M=3, w=0.1, Rp=0.005 dB, Rs=100 dB; pass=[0,0.3], stop=[0.366667,1]
+// M=3, transition=0.1, Rp=0.005 dB, Rs=100 dB; pass=[0,0.3], stop=[0.366667,1]
 struct Chain3x100W10 {
     static constexpr std::size_t kM = 3;
     static constexpr std::array<std::size_t, 4> kBranchOffsets{0, 7, 14, 21};
@@ -127,7 +127,7 @@ struct Chain3x100W10 {
     }};
 };
 
-// M=5, w=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.16], stop=[0.24,1]
+// M=5, transition=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.16], stop=[0.24,1]
 struct Chain5x100W20 {
     static constexpr std::size_t kM = 5;
     static constexpr std::array<std::size_t, 6> kBranchOffsets{0, 6, 13, 19, 25, 31};
@@ -166,7 +166,7 @@ struct Chain5x100W20 {
     }};
 };
 
-// M=5, w=0.1, Rp=0.005 dB, Rs=100 dB; pass=[0,0.18], stop=[0.22,1]
+// M=5, transition=0.1, Rp=0.005 dB, Rs=100 dB; pass=[0,0.18], stop=[0.22,1]
 struct Chain5x100W10 {
     static constexpr std::size_t kM = 5;
     static constexpr std::array<std::size_t, 6> kBranchOffsets{0, 7, 15, 23, 30, 37};
@@ -211,7 +211,7 @@ struct Chain5x100W10 {
     }};
 };
 
-// M=7, w=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.114286], stop=[0.171429,1]
+// M=7, transition=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.114286], stop=[0.171429,1]
 struct Chain7x100W20 {
     static constexpr std::size_t kM = 7;
     static constexpr std::array<std::size_t, 8> kBranchOffsets{0, 7, 13, 19, 25, 32, 38, 44};
@@ -263,7 +263,7 @@ struct Chain7x100W20 {
     }};
 };
 
-// M=11, w=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.0727273], stop=[0.109091,1]
+// M=11, transition=0.2, Rp=0.02 dB, Rs=100 dB; pass=[0,0.0727273], stop=[0.109091,1]
 struct Chain11x100W20 {
     static constexpr std::size_t kM = 11;
     static constexpr std::array<std::size_t, 12> kBranchOffsets{0, 7, 14, 21, 28, 35, 42, 49, 56, 62, 68, 74};
