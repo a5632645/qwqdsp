@@ -8,7 +8,6 @@
 #include "helper.hpp"
 #include "kaiser.hpp"
 #include "lanczos.hpp"
-#include "taylor.hpp"
 
 /**
  * more info
