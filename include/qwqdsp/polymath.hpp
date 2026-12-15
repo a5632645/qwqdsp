@@ -1,90 +1,9 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <numbers>
 
 namespace qwqdsp::polymath {
-/**
- * @param x [0, pi]
- */
-static inline constexpr float SinPi(float x) noexcept {
-    float const x2 = x * x;
-    float u = 1.3528548e-10f;
-    u = u * x2 + -2.4703144e-08f;
-    u = u * x2 + 2.7532926e-06f;
-    u = u * x2 + -0.00019840381f;
-    u = u * x2 + 0.0083333179f;
-    float f = u * x2 + -0.16666666f;
-    return x * x2 * f + x;
-}
-
-/**
- * @param x [-pi, pi]
- */
-static inline constexpr float SinCycle(float x) noexcept {
-    return std::copysign(SinPi(std::abs(x)), x);
-}
-
-/**
- * @param x [0, 2pi]
- */
-static inline constexpr float Sin2Pi(float x) noexcept {
-    return -SinCycle(x - std::numbers::pi_v<float>);
-}
-
-/**
- * @param x [0, pi]
- */
-static inline constexpr float CosPi(float x) noexcept {
-    float const x2 = x * x;
-    float u = 1.7290616e-09f;
-    u = u * x2 + -2.7093486e-07f;
-    u = u * x2 + 2.4771643e-05f;
-    u = u * x2 + -0.0013887906f;
-    u = u * x2 + 0.041666519f;
-    float const f = u * x2 + -0.49999991f;
-    return 1 + x2 * f;
-}
-
-/**
- * @param x [-pi, pi]
- */
-static inline constexpr float CosCycle(float x) noexcept {
-    return CosPi(std::abs(x));
-}
-
-/**
- * @param x [0, 2pi]
- */
-static inline constexpr float Cos2Pi(float x) noexcept {
-    return -CosCycle(x - std::numbers::pi_v<float>);
-}
-
-/**
- * @param x [0, pi]
- */
-static inline constexpr std::complex<float> PolarPi(float x) noexcept {
-    float const x2 = x * x;
-    float u = 1.3528548e-10f;
-    u = u * x2 + -2.4703144e-08f;
-    u = u * x2 + 2.7532926e-06f;
-    u = u * x2 + -0.00019840381f;
-    u = u * x2 + 0.0083333179f;
-    float f = u * x2 + -0.16666666f;
-    float const sin = x * x2 * f + x;
-
-    u = 1.7290616e-09f;
-    u = u * x2 + -2.7093486e-07f;
-    u = u * x2 + 2.4771643e-05f;
-    u = u * x2 + -0.0013887906f;
-    u = u * x2 + 0.041666519f;
-    f = u * x2 + -0.49999991f;
-    float const cos = 1 + x2 * f;
-
-    return {cos, sin};
-}
-
 /**
  * @brief 最快，最不精确
  * @param x [-pi, pi]
@@ -98,42 +17,6 @@ static inline constexpr T SinParabola(T x) noexcept {
     T const y = B * x + C * x * std::abs(x);
     constexpr T P = static_cast<T>(0.225);
     return y + P * (y * std::abs(y) - y);
-}
-
-// based on https://stackoverflow.com/questions/79601848/sine-approximation-did-i-beat-remez
-
-/**
- * @brief 最慢，最精确
- * @param x [-pi/2, pi/2]
- */
-template <class T>
-static inline constexpr T SinRemez(T x) noexcept {
-    T t = x * x;
-    T p = static_cast<T>(-2.38889015e-8);      // -0x1.9a6880p-26
-    p = p * t + static_cast<T>(2.75253933e-6); //  0x1.717088p-19
-    p = p * t - static_cast<T>(1.98408685e-4); // -0x1.a017dap-13
-    p = p * t + static_cast<T>(8.33333377e-3); //  0x1.111112p-7
-    p = p * t - static_cast<T>(1.66666672e-1); // -0x1.555556p-3
-    t = t * x;
-    p = p * t + x;
-    return p;
-}
-
-/**
- * @brief 第二快，第二精确
- * @param x [-pi/2, pi/2]
- */
-template <class T>
-static constexpr inline T SinRemezRat(T x) noexcept {
-    T s = x * x;
-    T q = static_cast<T>(-2.91886134e-3); // -0x1.7e94bcp-9
-    T p = static_cast<T>(-1.64994095e-2); // -0x1.0e538ap-6
-    T t = s * x;
-    q = q * s - static_cast<T>(2.00993851e-1); // -0x1.9ba2aap-3
-    p = p * s;
-    q = q * s - static_cast<T>(6.00000238e+0); // -0x1.80000ap+2
-    p = p * t + t;
-    return (p / q) + x;
 }
 
 /**
