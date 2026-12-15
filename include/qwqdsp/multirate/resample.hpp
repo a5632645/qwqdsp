@@ -6,7 +6,7 @@
 #include <span>
 #include <vector>
 
-namespace qwqdsp_fx {
+namespace qwqdsp_multirate {
 class Resample {
 public:
     /**
@@ -86,4 +86,4 @@ private:
     size_t kernel_len_{};
     std::vector<float> kernel_;
 };
-} // namespace qwqdsp_fx
+} // namespace qwqdsp_multirate

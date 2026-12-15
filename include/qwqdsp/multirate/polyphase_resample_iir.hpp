@@ -8,7 +8,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace qwqdsp_fx::polyphase_resample_iir_coeff {
+namespace qwqdsp_multirate::polyphase_resample_iir_coeff {
 /**
  * @brief Compile-time coefficient set for the halfband allpass polyphase resampler.
  *
@@ -46,9 +46,9 @@ struct EllipticN19Rs100 {
         8.951804119863e-01,
     };
 };
-} // namespace qwqdsp_fx::polyphase_resample_iir_coeff
+} // namespace qwqdsp_multirate::polyphase_resample_iir_coeff
 
-namespace qwqdsp_fx {
+namespace qwqdsp_multirate {
 namespace detail {
 /**
  * @brief Low-rate first-order allpass chain (delay z^-2 = zeta^-1).
@@ -332,4 +332,4 @@ template <class T = float, std::size_t K = 3, class TCoeff = polyphase_resample_
 using HalfbandAllpassAnalyticUpsampler = PolyphaseAnalyticUpsamplerIir<T, K, TCoeff>;
 template <class T = float, std::size_t K = 3, class TCoeff = polyphase_resample_iir_coeff::EllipticN19Rs100>
 using HalfbandAllpassDecimator = PolyphaseDownsamplerIir<T, K, TCoeff>;
-} // namespace qwqdsp_fx
+} // namespace qwqdsp_multirate

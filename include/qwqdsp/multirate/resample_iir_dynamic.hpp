@@ -1,7 +1,7 @@
 #pragma once
-#include "elliptic_blep.hpp"
+#include "../fx/elliptic_blep.hpp"
 
-namespace qwqdsp_fx {
+namespace qwqdsp_multirate {
 /**
  * @brief holters-parker IIR重采样器，使用Elliptic-blep库实现，移除了高通滤波器系数
  */
@@ -99,4 +99,4 @@ private:
     bool first_init_{};
     T source_fs_{};
 };
-} // namespace qwqdsp_fx
+} // namespace qwqdsp_multirate

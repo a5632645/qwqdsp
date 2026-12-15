@@ -3,7 +3,7 @@
 #include <span>
 #include <vector>
 
-namespace qwqdsp_fx {
+namespace qwqdsp_multirate {
 // ------------------------------------------------------------
 // downsample
 // ------------------------------------------------------------
@@ -186,4 +186,4 @@ private:
     std::vector<float> phase_coeffs_;
     std::vector<float> phase_state_;
 };
-} // namespace qwqdsp_fx
+} // namespace qwqdsp_multirate

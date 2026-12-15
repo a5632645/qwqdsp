@@ -8,7 +8,7 @@
 #include <vector>
 
 #include <qwqdsp/filter/window_fir.hpp>
-#include <qwqdsp/fx/polyphase_resample_fir.hpp>
+#include <qwqdsp/multirate/polyphase_resample_fir.hpp>
 #include <qwqdsp/window/kaiser.hpp>
 
 namespace swift_f0_rt {
@@ -75,7 +75,7 @@ public:
         }
     }
 private:
-    qwqdsp_fx::PolyphaseDownsamplerFir fir_;
+    qwqdsp_multirate::PolyphaseDownsamplerFir fir_;
     std::array<float, 8> group_{};
     size_t pending_{};
     int factor_{};

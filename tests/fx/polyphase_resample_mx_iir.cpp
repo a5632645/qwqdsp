@@ -1,6 +1,6 @@
 // Mx polyphase IIR resampler tests: analytic mask for every built-in prime-M preset
 // (all target >= 100 dB stopband) plus real float32 kernel tone/count checks.
-#include <qwqdsp/fx/polyphase_resample_mx_iir.hpp>
+#include <qwqdsp/multirate/polyphase_resample_mx_iir.hpp>
 
 #include <cmath>
 #include <complex>
@@ -12,8 +12,8 @@
 #include <vector>
 
 namespace {
-using namespace qwqdsp_fx;
-using namespace qwqdsp_fx::polyphase_resample_mx_iir_coeff;
+using namespace qwqdsp_multirate;
+using namespace qwqdsp_multirate::polyphase_resample_mx_iir_coeff;
 
 int g_failures = 0;
 

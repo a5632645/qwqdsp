@@ -1,4 +1,4 @@
-"""Generate compile-time coefficient sets for qwqdsp/fx/polyphase_resample_iir.hpp.
+"""Generate compile-time coefficient sets for qwqdsp/multirate/polyphase_resample_iir.hpp.
 
 An odd-order elliptic halfband lowpass is written as two parallel zeta allpass
 chains, zeta = z^-2, where the section parameters are a = rho^2 of the upper-half
@@ -28,7 +28,7 @@ DEFAULT_CXX = os.environ.get('CXX', 'clang++')
 CHECK_TEMPLATE = r'''
 #include <cmath>
 #include <cstdio>
-#include <qwqdsp/fx/polyphase_resample_iir.hpp>
+#include <qwqdsp/multirate/polyphase_resample_iir.hpp>
 #include "coeff.hpp"
 
 namespace {
@@ -52,8 +52,8 @@ double ProjectMagnitude(const double* x, int n, double freq, double fs) {
 } // namespace
 
 int main() {
-    qwqdsp_fx::PolyphaseUpsamplerIir<double, 1, gen_check::%(name)s> up;
-    qwqdsp_fx::PolyphaseDownsamplerIir<double, 1, gen_check::%(name)s> down;
+    qwqdsp_multirate::PolyphaseUpsamplerIir<double, 1, gen_check::%(name)s> up;
+    qwqdsp_multirate::PolyphaseDownsamplerIir<double, 1, gen_check::%(name)s> down;
     up.Reset();
     down.Reset();
 
@@ -224,7 +224,7 @@ def main() -> int:
             f.write(text)
         print(f'[info] written to {args.out}')
     print('\n' + '=' * 78 + '\n' + text + '=' * 78)
-    print('Paste the struct into qwqdsp_fx::polyphase_resample_iir_coeff and use '
+    print('Paste the struct into qwqdsp_multirate::polyphase_resample_iir_coeff and use '
           'PolyphaseUpsamplerIir<T, K, CoeffName> / PolyphaseDownsamplerIir<T, K, CoeffName>.')
 
     if args.check:

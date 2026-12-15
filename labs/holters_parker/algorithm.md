@@ -2,7 +2,7 @@
 
 本文档描述论文 *A Combined Model for a Bucket Brigade Device and its Input and Output Filters*
 (DAFx-18, <https://www.dafx.de/paper-archive/2018/papers/DAFx2018_paper_12.pdf>) §3.1 的「输入滤波器 / Dirac 形式」，
-也就是 `qwqdsp/fx/resample_iir.hpp` + `elliptic_blep.hpp` 实现的算法。论文的另一半（§3.2，输出滤波器 /
+也就是 `qwqdsp/multirate/resample_iir.hpp` + `elliptic_blep.hpp` 实现的算法。论文的另一半（§3.2，输出滤波器 /
 矩形保持形式）见 §8。
 
 ## 1. 记号
@@ -112,7 +112,7 @@ for n = 0, 1, 2, ...:
 | `p̄_m^d` | `d ∈ [0,1)`，查表 + 线性插值：`partial_step_poles_[s][i] = exp((s/N)·p_i)`（`N = kPartialSteps`）；`Step()` 用第 `N` 项（精确的 `p̄`），`Get(d)` 在相邻项间插值 |
 | 系数量纲 | 归一化 `T = 1`：式 (7) 的 `T·x[l]` 变成 `c_m·x[k]`，其中 `c_m = r_m × 频率缩放`（`T` 已并进缩放），即 `impluse_coeffs_`；式 (8) 的 `p̄_m^d` 即 LUT |
 | 相位簿记 | `phase_inc_ = f_in/f_out`，运行量 `t` 拆成整数 `l` 与分数 `d`；输出 `n` 对应 `t = n·f_in/f_out` |
-| 滤波器设计 | 仓库用椭圆低通：`resample_coeffs.h` 的 `Fast/Median/BestCoeffs`（11/25/31 阶，截止/阻带由 `fpass/fstop` 给出），由 `notebooks/holters_parker_coeff.ipynb` 用 `scipy.signal.ellip(analog=True)` + `residue` 生成 |
+| 滤波器设计 | 仓库用椭圆低通：`resample_coeffs.h` 的 `Fast/Median/BestCoeffs`（11/25/31 阶，截止/阻带由 `fpass/fstop` 给出），由 `tools/holters_parker_coeff_gen.py` 用 `scipy.signal.ellip(analog=True)` + `residue` 生成 |
 | 截止缩放 | `SetCutoffByFpass(min(target_fs, source_fs)/2, source_fs)` → 把原型所有 `p_m, r_m` 同乘 `scale = ω_c/fpass`（模拟域频率缩放） |
 
 ## 7. 代价、精度与性质

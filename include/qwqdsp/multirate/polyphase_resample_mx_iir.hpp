@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace qwqdsp_fx::polyphase_resample_mx_iir_coeff {
+namespace qwqdsp_multirate::polyphase_resample_mx_iir_coeff {
 /**
  * @brief First-order section kinds used by the Mx polyphase IIR chains.
  *
@@ -345,9 +345,9 @@ struct Chain11x100W20 {
     }};
 };
 
-} // namespace qwqdsp_fx::polyphase_resample_mx_iir_coeff
+} // namespace qwqdsp_multirate::polyphase_resample_mx_iir_coeff
 
-namespace qwqdsp_fx {
+namespace qwqdsp_multirate {
 namespace mx_iir_detail {
 template <class T, polyphase_resample_mx_iir_coeff::CMxIirCoeff TCoeff>
 class Core {
@@ -570,4 +570,4 @@ public:
 private:
     mx_iir_detail::Core<T, TCoeff> core_;
 };
-} // namespace qwqdsp_fx
+} // namespace qwqdsp_multirate

@@ -62,11 +62,11 @@ BBD 就是一个**定长、可变采样率**的延迟线。输入侧要先从音
 
 | 位置 | 关系 |
 |---|---|
-| `include/qwqdsp/fx/resample_iir.hpp` | 已实现的 HP 重采样器（离线、`source_fs`→`target_fs`），插值滤波器用 `EllipticBlep` |
-| `include/qwqdsp/fx/resample_iir_dynamic.hpp` | 同上的**流式/可变比率**版本（`SetRatio` / `SetPitchShift`，`Push`/`Read`）。⚠ 调用了不存在的 `EllipticBlep::SetCutoff`，一旦实例化就编译失败（详见 [repo_impl_notes.md](repo_impl_notes.md) 末尾） |
+| `include/qwqdsp/multirate/resample_iir.hpp` | 已实现的 HP 重采样器（离线、`source_fs`→`target_fs`），插值滤波器用 `EllipticBlep` |
+| `include/qwqdsp/multirate/resample_iir_dynamic.hpp` | 同上的**流式/可变比率**版本（`SetRatio` / `SetPitchShift`，`Push`/`Read`）。⚠ 调用了不存在的 `EllipticBlep::SetCutoff`，一旦实例化就编译失败（详见 [repo_impl_notes.md](repo_impl_notes.md) 末尾） |
 | `include/qwqdsp/fx/elliptic_blep.hpp` | 实际用的滤波器：`EllipticBlep`，把论文的「部分分式 + 分数幂 `p̄^{d_n}`」做成 partial LUT（`SetScale` 改截止、`Get(fraction)` 取分数拍样本） |
 | `include/qwqdsp/filter/iir_design.hpp` | 原型设计器；本目录促成的改动：椭圆原型的**偶数阶修正** `even_order_modify`（§9.1） |
-| `notebooks/holters_parker_coeff.ipynb` | 生成 `TCoeffs`（`fpass`/`fstop`/极点/留数）的设计脚本，四族 ellip/cheby1/cheby2/butter 可选 |
+| `tools/holters_parker_coeff_gen.py` | 生成 `TCoeffs`（`fpass`/`fstop`/极点/留数）的设计脚本，支持椭圆与切比雪夫1原型 |
 
 > 仓库现有实现只保留了**低通**部分（注释写明「移除了高通滤波器系数」）；论文原始模型还含
 > 1 阶高通（偏置，与低通**级联**，所以整体仍严格真）与 BBD 增益 2.3 dB。

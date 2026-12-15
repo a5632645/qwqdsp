@@ -7,7 +7,7 @@
 // 失败返回非零退出码。
 //
 // 系数来源与设计（椭圆半带 N=19 / 阻带 100 dB）见 labs/tf2ca 与 labs/adaa_iir 的笔记。
-#include <qwqdsp/fx/polyphase_resample_iir.hpp>
+#include <qwqdsp/multirate/polyphase_resample_iir.hpp>
 
 #include <cmath>
 #include <complex>
@@ -62,9 +62,9 @@ std::complex<double> ProjectReal(const double* x, std::size_t n, double f, doubl
 }
 
 void RunChain() {
-    qwqdsp_fx::HalfbandAllpassUpsampler<float, kStage> up;
-    qwqdsp_fx::HalfbandAllpassAnalyticUpsampler<float, kStage> upa;
-    qwqdsp_fx::HalfbandAllpassDecimator<float, kStage> down;
+    qwqdsp_multirate::HalfbandAllpassUpsampler<float, kStage> up;
+    qwqdsp_multirate::HalfbandAllpassAnalyticUpsampler<float, kStage> upa;
+    qwqdsp_multirate::HalfbandAllpassDecimator<float, kStage> down;
 
     std::vector<double> interp(kAnalyze * kFactor);
     std::vector<std::complex<double>> analytic(kAnalyze * kFactor);

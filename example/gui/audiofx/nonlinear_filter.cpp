@@ -11,7 +11,7 @@
 #include "slider.hpp"
 
 #include "qwqdsp/convert.hpp"
-#include "qwqdsp/fx/oversample.hpp"
+#include "qwqdsp/multirate/oversample.hpp"
 #include "qwqdsp/oscillator/polyblep.hpp"
 
 // ------------------------------------------------------------
@@ -593,7 +593,7 @@ static qwqdsp_filter::TransposeSallenKeyTrackingHp sallen_key_tracking_hp;
 static qwqdsp_filter::TransposeSallenKey4Pole sallen_key_4pole;
 static qwqdsp_filter::TransposeSallenKey4PoleTrackingHp sallen_key_4pole_tracking_hp;
 
-static qwqdsp_fx::Oversample g_oversample;
+static qwqdsp_multirate::Oversample g_oversample;
 
 static float scale(float value, float min, float max) noexcept {
     return min + value * (max - min);
@@ -803,19 +803,6 @@ static size_t DrawSelector(Rectangle first_row, size_t columns, const char* cons
     return selected;
 }
 
-static constexpr std::array<float, 65> kHalfbandCoeffs = {
-    -0.0000003856f, -0.0003044707f, 0.0000010085f,  0.0005326581f,  -0.0000017348f, -0.0009739876f, 0.0000027020f,
-    0.0016310629f,  -0.0000039780f, -0.0025679886f, 0.0000054613f,  0.0038614894f,  -0.0000072091f, -0.0056054843f,
-    0.0000090709f,  0.0079210177f,  -0.0000111919f, -0.0109748173f, 0.0000132931f,  0.0150179768f,  -0.0000152761f,
-    -0.0204685818f, 0.0000171944f,  0.0281074181f,  -0.0000190393f, -0.0396091882f, 0.0000203860f,  0.0593530469f,
-    -0.0000213413f, -0.1034683564f, 0.0000220592f,  0.3174232112f,  0.4999779612f,  0.3174232112f,  0.0000220592f,
-    -0.1034683564f, -0.0000213413f, 0.0593530469f,  0.0000203860f,  -0.0396091882f, -0.0000190393f, 0.0281074181f,
-    0.0000171944f,  -0.0204685818f, -0.0000152761f, 0.0150179768f,  0.0000132931f,  -0.0109748173f, -0.0000111919f,
-    0.0079210177f,  0.0000090709f,  -0.0056054843f, -0.0000072091f, 0.0038614894f,  0.0000054613f,  -0.0025679886f,
-    -0.0000039780f, 0.0016310629f,  0.0000027020f,  -0.0009739876f, -0.0000017348f, 0.0005326581f,  0.0000010085f,
-    -0.0003044707f, -0.0000003856f,
-};
-
 int main(void) {
     InitWindow(kWidth, kHeight, "nonlinear filter");
 
@@ -826,7 +813,7 @@ int main(void) {
     PlayAudioStream(stream);
 
     // 初始化 2x 超采样器（半带 FIR 系数）
-    g_oversample.Init(kHalfbandCoeffs, 1);
+    g_oversample.Init(1);
 
     constexpr float kMargin = 24.0f;
     constexpr float kContentWidth = kWidth - 2.0f * kMargin;

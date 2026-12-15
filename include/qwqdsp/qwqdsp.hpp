@@ -11,6 +11,7 @@
 #include "interpolation4.hpp"
 #include "minimax_sine.hpp"
 #include "misc/misc.hpp"
+#include "multirate/multirate.hpp"
 #include "oscillator/oscillator.hpp"
 #include "pitch/pitch_pch.hpp"
 #include "polymath.hpp"

@@ -12,8 +12,8 @@ Usage:
   python tools/polyphase_resample_mx_iir_gen.py --m 5 --transition 0.1 --rp 0.005 --rs 100 \
       --name Chain5x100W10 --out temp/coeff.hpp --check
 
-Output is a C++ struct using qwqdsp_fx::polyphase_resample_mx_iir_coeff::Section,
-ready to paste into include/qwqdsp/fx/polyphase_resample_mx_iir.hpp.
+Output is a C++ struct using qwqdsp_multirate::polyphase_resample_mx_iir_coeff::Section,
+ready to paste into include/qwqdsp/multirate/polyphase_resample_mx_iir.hpp.
 """
 import argparse
 import copy
@@ -461,15 +461,15 @@ CHECK_TEMPLATE = r"""
 #include <cmath>
 #include <cstdio>
 #include <vector>
-#include <qwqdsp/fx/polyphase_resample_mx_iir.hpp>
+#include <qwqdsp/multirate/polyphase_resample_mx_iir.hpp>
 #include "coeff.hpp"
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kN = 1024;
 constexpr int kSettle = 256;
-using Up = qwqdsp_fx::PolyphaseUpsamplerMxIir<float, gen_check::%(name)s>;
-using Down = qwqdsp_fx::PolyphaseDownsamplerMxIir<float, gen_check::%(name)s>;
+using Up = qwqdsp_multirate::PolyphaseUpsamplerMxIir<float, gen_check::%(name)s>;
+using Down = qwqdsp_multirate::PolyphaseDownsamplerMxIir<float, gen_check::%(name)s>;
 constexpr int kM = Up::kM;
 
 double Amplitude(const std::vector<double>& x, double omega) {
@@ -574,10 +574,10 @@ def run_check(cxx: str, include: str, name: str, text: str, m: int, transition: 
         coeff_path = os.path.join(tmp, 'coeff.hpp')
         with open(coeff_path, 'w', encoding='utf-8') as f:
             f.write('#pragma once\n#include <array>\n#include <cstddef>\n'
-                    '#include <qwqdsp/fx/polyphase_resample_mx_iir.hpp>\n'
+                    '#include <qwqdsp/multirate/polyphase_resample_mx_iir.hpp>\n'
                     'namespace gen_check {\n'
-                    'using qwqdsp_fx::polyphase_resample_mx_iir_coeff::Section;\n'
-                    'using qwqdsp_fx::polyphase_resample_mx_iir_coeff::SectionKind;\n'
+                    'using qwqdsp_multirate::polyphase_resample_mx_iir_coeff::Section;\n'
+                    'using qwqdsp_multirate::polyphase_resample_mx_iir_coeff::SectionKind;\n'
                     + text + '}\n')
         main_path = os.path.join(tmp, 'check.cpp')
         with open(main_path, 'w', encoding='utf-8') as f:
@@ -632,7 +632,7 @@ def main() -> int:
             f.write(text)
         print(f'[info] written to {args.out}')
     print('\n' + '=' * 78 + '\n' + text + '=' * 78)
-    print('Paste the struct into qwqdsp_fx::polyphase_resample_mx_iir_coeff and use '
+    print('Paste the struct into qwqdsp_multirate::polyphase_resample_mx_iir_coeff and use '
           f'PolyphaseUpsamplerMxIir<T, {name}> / PolyphaseDownsamplerMxIir<T, {name}>.')
     if args.check:
         rc = run_check(args.cxx, args.include, name, text, args.m, args.transition, args.rp, args.rs)

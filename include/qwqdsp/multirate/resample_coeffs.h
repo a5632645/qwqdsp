@@ -2,7 +2,7 @@
 #include <array>
 #include <complex>
 
-namespace qwqdsp_fx::coeff{
+namespace qwqdsp_multirate::coeff{
 template<typename Sample>
 struct FastCoeffs {
 	using TSample = Sample;

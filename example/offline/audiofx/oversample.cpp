@@ -3,22 +3,8 @@
 
 #include "AudioFile.h"
 #include <qwqdsp/algebraic_waveshaper.hpp>
-#include <qwqdsp/fx/oversample.hpp>
+#include <qwqdsp/multirate/oversample.hpp>
 #include <work_dir.hpp>
-
-// kHalfbandCoeffs (N=65)
-static constexpr std::array<float, 65> kHalfbandCoeffs = {
-    -0.0000003856f, -0.0003044707f, 0.0000010085f,  0.0005326581f,  -0.0000017348f, -0.0009739876f, 0.0000027020f,
-    0.0016310629f,  -0.0000039780f, -0.0025679886f, 0.0000054613f,  0.0038614894f,  -0.0000072091f, -0.0056054843f,
-    0.0000090709f,  0.0079210177f,  -0.0000111919f, -0.0109748173f, 0.0000132931f,  0.0150179768f,  -0.0000152761f,
-    -0.0204685818f, 0.0000171944f,  0.0281074181f,  -0.0000190393f, -0.0396091882f, 0.0000203860f,  0.0593530469f,
-    -0.0000213413f, -0.1034683564f, 0.0000220592f,  0.3174232112f,  0.4999779612f,  0.3174232112f,  0.0000220592f,
-    -0.1034683564f, -0.0000213413f, 0.0593530469f,  0.0000203860f,  -0.0396091882f, -0.0000190393f, 0.0281074181f,
-    0.0000171944f,  -0.0204685818f, -0.0000152761f, 0.0150179768f,  0.0000132931f,  -0.0109748173f, -0.0000111919f,
-    0.0079210177f,  0.0000090709f,  -0.0056054843f, -0.0000072091f, 0.0038614894f,  0.0000054613f,  -0.0025679886f,
-    -0.0000039780f, 0.0016310629f,  0.0000027020f,  -0.0009739876f, -0.0000017348f, 0.0005326581f,  0.0000010085f,
-    -0.0003044707f, -0.0000003856f,
-};
 
 // ------------------------------------------------------------
 // 测试 7：1kHz 正弦波失真对比（有无超采样）
@@ -48,8 +34,8 @@ static void TestDistortionSweep() {
     // ---- 2x 超采样后失真 ----
     ws.Reset();
     int const stages = 1; // 2x
-    qwqdsp_fx::Oversample ov;
-    ov.Init(kHalfbandCoeffs, stages);
+    qwqdsp_multirate::Oversample ov;
+    ov.Init(stages);
 
     int const up_n = n_samp * (1 << stages);
     std::vector<float> up(up_n);
@@ -186,8 +172,8 @@ static void TestOversampleADAA() {
 
     // 2x 超采样 -> ADAA_MV_Compensation -> 降采样
     int const stages = 1;
-    qwqdsp_fx::Oversample ov;
-    ov.Init(kHalfbandCoeffs, stages);
+    qwqdsp_multirate::Oversample ov;
+    ov.Init(stages);
 
     int const up_n = n_samp * (1 << stages);
     std::vector<float> up(up_n);

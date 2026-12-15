@@ -1,10 +1,10 @@
 #include "AudioFile.h"
 #include "work_dir.hpp"
 #include <qwqdsp/filter/window_fir.hpp>
-#include <qwqdsp/fx/polyphase_resample_fir.hpp>
-#include <qwqdsp/fx/resample.hpp>
-#include <qwqdsp/fx/resample_coeffs.h>
-#include <qwqdsp/fx/resample_iir.hpp>
+#include <qwqdsp/multirate/polyphase_resample_fir.hpp>
+#include <qwqdsp/multirate/resample.hpp>
+#include <qwqdsp/multirate/resample_coeffs.h>
+#include <qwqdsp/multirate/resample_iir.hpp>
 #include <qwqdsp/window/blackman_nuttall.hpp>
 
 
@@ -15,7 +15,7 @@ static void ResampleIir() {
     infile.load(qwqdsp_support::InputFile("sweep.wav"));
     auto& sweep = infile.samples.front();
 
-    qwqdsp_fx::ResampleIIR<qwqdsp_fx::coeff::BestCoeffs<float>, 128> resample;
+    qwqdsp_multirate::ResampleIIR<qwqdsp_multirate::coeff::BestCoeffs<float>, 128> resample;
     resample.Init(infile.getSampleRate(), kTargetFs);
     auto sweep_resample = resample.Process<float>(sweep);
 
@@ -33,7 +33,7 @@ static void ResampleFir() {
     infile.load(qwqdsp_support::InputFile("sweep.wav"));
     auto& sweep = infile.samples.front();
 
-    qwqdsp_fx::Resample resample;
+    qwqdsp_multirate::Resample resample;
     resample.Init(infile.getSampleRate(), kTargetFs, 180, 127, 128);
     auto sweep_resample = resample.Process(sweep);
 
@@ -58,7 +58,7 @@ static void ResamplePolyphaseFir() {
     auto& sweep = infile.samples.front();
 
     {
-        qwqdsp_fx::PolyphaseDownsamplerFir resample;
+        qwqdsp_multirate::PolyphaseDownsamplerFir resample;
         resample.Init(coeff, ratio);
         resample.Reset();
         auto sweep_resample = resample.Process(sweep);
@@ -72,7 +72,7 @@ static void ResamplePolyphaseFir() {
         outfile.save(qwqdsp_support::OutputFile("sweep_polyphase_resample_fir_down.wav"));
     }
     {
-        qwqdsp_fx::PolyphaseUpsamplerFir resample;
+        qwqdsp_multirate::PolyphaseUpsamplerFir resample;
         resample.Init(coeff, ratio);
         resample.Reset();
         auto sweep_resample = resample.Process(sweep);
@@ -173,7 +173,7 @@ static void ResamplePolyphaseFir2() {
     auto& sweep = infile.samples.front();
 
     {
-        qwqdsp_fx::PolyphaseDownsamplerFir resample;
+        qwqdsp_multirate::PolyphaseDownsamplerFir resample;
         resample.Init(kPolyphaseCoeffs, ratio);
         resample.Reset();
         auto sweep_resample = resample.Process(sweep);
@@ -187,7 +187,7 @@ static void ResamplePolyphaseFir2() {
         outfile.save(qwqdsp_support::OutputFile("sweep_polyphase_resample_fir_down2.wav"));
     }
     {
-        qwqdsp_fx::PolyphaseUpsamplerFir resample;
+        qwqdsp_multirate::PolyphaseUpsamplerFir resample;
         resample.Init(kPolyphaseCoeffs, ratio);
         resample.Reset();
         auto sweep_resample = resample.Process(sweep);

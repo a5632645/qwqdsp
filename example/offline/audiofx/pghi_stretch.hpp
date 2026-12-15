@@ -10,7 +10,7 @@
 #include <limits>
 #include <numbers>
 #include <queue>
-#include <qwqdsp/fx/resample.hpp>
+#include <qwqdsp/multirate/resample.hpp>
 #include <qwqdsp/spectral/real_fft.hpp>
 #include <qwqdsp/window/hann.hpp>
 #include <span>
@@ -479,7 +479,7 @@ private:
         if (padded > static_cast<size_t>(std::numeric_limits<int>::max()) - 127) {
             throw std::length_error("Audio is too long for the pitch resampler.");
         }
-        qwqdsp_fx::Resample resampler;
+        qwqdsp_multirate::Resample resampler;
         resampler.Init(step, 1, 100, 127, 128);
         std::vector<float> input(padded), output(SampleCount(frames));
         for (size_t channel = 0; channel < channels_; ++channel) {
