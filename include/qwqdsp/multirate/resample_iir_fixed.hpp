@@ -11,6 +11,20 @@
 
 namespace qwqdsp_multirate {
 namespace detail {
+template <class TCoeff>
+concept CFixedIirDoubleKernel = requires {
+    requires static_cast<bool>(TCoeff::kUseDoubleKernel);
+};
+
+template <class TCoeff, bool = CFixedIirDoubleKernel<TCoeff>>
+inline constexpr bool kFixedIirCoeffDoubleKernel = false;
+template <class TCoeff>
+inline constexpr bool kFixedIirCoeffDoubleKernel<TCoeff, true> = TCoeff::kUseDoubleKernel;
+
+template <class T, class TCoeff>
+inline constexpr bool kFixedIirDoubleKernel =
+    std::is_same_v<T, double> || kFixedIirCoeffDoubleKernel<TCoeff>;
+
 template <class T, std::size_t kN>
 constexpr std::array<std::complex<T>, kN> ConvertFixedIirComplexArray(
     std::array<std::complex<double>, kN> const& src) noexcept {
@@ -29,7 +43,9 @@ constexpr std::array<std::complex<T>, kN> ConvertFixedIirComplexArray(
  * exp(p_m) and each output evaluates the continuous impulse response at a
  * precomputed fractional phase, so no runtime LUT interpolation is involved.
  * Unlike ResampleIIR, the ratio is fixed at compile time and the prototype
- * frequency scaling is baked into the coefficients.
+ * frequency scaling is baked into the coefficients. When TCoeff sets
+ * kUseDoubleKernel (or T is double), the complex state bank and output sums run
+ * in double while the interface sample type T stays unchanged.
  *
  * @tparam T sample type
  * @tparam TCoeff compile-time coefficient set from resample_iir_fixed_coeff
@@ -39,7 +55,8 @@ template <
     resample_iir_fixed_coeff::CFixedResampleIirCoeff TCoeff = resample_iir_fixed_coeff::Elliptic44100To48000>
 class ResampleIIRFixed {
 public:
-    using Complex = std::complex<T>;
+    using KernelSample = std::conditional_t<detail::kFixedIirDoubleKernel<T, TCoeff>, double, T>;
+    using Complex = std::complex<KernelSample>;
 
     static constexpr std::size_t kL = static_cast<std::size_t>(TCoeff::kL);
     static constexpr std::size_t kM = static_cast<std::size_t>(TCoeff::kM);
@@ -62,23 +79,24 @@ public:
     std::size_t Tick(T x, std::span<T> out) noexcept {
         assert(out.size() >= kMaxOutputsPerTick);
 
+        KernelSample const xk = static_cast<KernelSample>(x);
         for (std::size_t m = 0; m < kNumPoles; ++m) {
             Complex const step = kPoleSteps_[m];
             Complex const s = state_[m];
-            T const re = step.real() * s.real() - step.imag() * s.imag() + x;
-            T const im = step.real() * s.imag() + step.imag() * s.real();
+            KernelSample const re = step.real() * s.real() - step.imag() * s.imag() + xk;
+            KernelSample const im = step.real() * s.imag() + step.imag() * s.real();
             state_[m] = Complex{re, im};
         }
 
         std::size_t count = 0;
         while (phase_ < kL) {
             Complex const* coeff = kPhaseCoeffs_.data() + phase_ * kNumPoles;
-            T sum{};
+            KernelSample sum{};
             for (std::size_t m = 0; m < kNumPoles; ++m) {
                 Complex const s = state_[m];
                 sum += coeff[m].real() * s.real() - coeff[m].imag() * s.imag();
             }
-            out[count++] = sum;
+            out[count++] = static_cast<T>(sum);
             phase_ += kM;
         }
         phase_ -= kL;
@@ -104,9 +122,10 @@ public:
         return out;
     }
 private:
-    static constexpr auto kPoleSteps_ = detail::ConvertFixedIirComplexArray<T, kNumPoles>(TCoeff::kPoleSteps);
+    static constexpr auto kPoleSteps_ =
+        detail::ConvertFixedIirComplexArray<KernelSample, kNumPoles>(TCoeff::kPoleSteps);
     static constexpr auto kPhaseCoeffs_ =
-        detail::ConvertFixedIirComplexArray<T, kL * kNumPoles>(TCoeff::kPhaseCoeffs);
+        detail::ConvertFixedIirComplexArray<KernelSample, kL * kNumPoles>(TCoeff::kPhaseCoeffs);
     std::array<Complex, kNumPoles> state_{};
     std::size_t phase_{};
 };

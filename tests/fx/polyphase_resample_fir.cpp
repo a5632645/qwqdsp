@@ -125,33 +125,36 @@ std::complex<double> PrototypeResponse(double cycles_per_sample) {
     return sum;
 }
 
-void CheckPrototypeMask() {
+template <class TCoeff>
+void CheckPrototypeMask(std::string_view name, double pass_hz, double stop_hz,
+                        double ripple_limit_db, double stop_limit_db) {
     double const fs_proto = 160.0 * 44100.0;
-    double const fp = 18000.0 / fs_proto;
-    double const fst = 26100.0 / fs_proto;
+    double const fp = pass_hz / fs_proto;
+    double const fst = stop_hz / fs_proto;
 
-    auto const dc = std::abs(PrototypeResponse<Remez44100To48000>(0.0));
-    Check(std::abs(dc - 1.0) < 1e-5, "44.1k/48k prototype DC gain", std::abs(dc - 1.0), 1e-5);
+    auto const dc = std::abs(PrototypeResponse<TCoeff>(0.0));
+    Check(std::abs(dc - 1.0) < 1e-5, std::format("{} DC gain", name), std::abs(dc - 1.0), 1e-5);
 
     double pass_min = 1e9;
     double pass_max = 0.0;
-    for (int i = 0; i <= 256; ++i) {
-        double const f = fp * static_cast<double>(i) / 256.0;
-        double const mag = std::abs(PrototypeResponse<Remez44100To48000>(f));
+    for (int i = 0; i <= 128; ++i) {
+        double const f = fp * static_cast<double>(i) / 128.0;
+        double const mag = std::abs(PrototypeResponse<TCoeff>(f));
         pass_min = std::min(pass_min, mag);
         pass_max = std::max(pass_max, mag);
     }
     double const ripple_db = 20.0 * std::log10(pass_max / pass_min);
-    Check(ripple_db < 0.01, "44.1k/48k prototype passband ripple dB", ripple_db, 0.01);
+    Check(ripple_db < ripple_limit_db, std::format("{} passband ripple dB", name), ripple_db,
+          ripple_limit_db);
 
     double stop_max = 0.0;
-    constexpr int kStopPoints = 2048;
+    constexpr int kStopPoints = 1024;
     for (int i = 0; i <= kStopPoints; ++i) {
         double const f = fst + (0.5 - fst) * static_cast<double>(i) / kStopPoints;
-        stop_max = std::max(stop_max, std::abs(PrototypeResponse<Remez44100To48000>(f)));
+        stop_max = std::max(stop_max, std::abs(PrototypeResponse<TCoeff>(f)));
     }
     double const stop_db = -20.0 * std::log10(std::max(stop_max, 1e-30));
-    Check(stop_db > 90.0, "44.1k/48k prototype stopband dB", stop_db, 90.0);
+    Check(stop_db > stop_limit_db, std::format("{} stopband dB", name), stop_db, stop_limit_db);
 }
 
 std::complex<double> Project(std::span<const float> x, double freq, double fs) {
@@ -249,9 +252,17 @@ void CheckRoundTrip() {
 } // namespace
 
 int main() {
+    static_assert(Kaiser44100To48000Fast::kL == 160 && Kaiser44100To48000Fast::kM == 147);
+    static_assert(Kaiser48000To44100Best::kL == 147 && Kaiser48000To44100Best::kM == 160);
+    static_assert(!Kaiser44100To48000Fast::kUseDoubleKernel);
+    static_assert(Kaiser44100To48000Best::kUseDoubleKernel);
+
     CheckNaiveMatch<SmallUp32>("3/2");
     CheckNaiveMatch<SmallDown23>("2/3");
-    CheckPrototypeMask();
+    CheckPrototypeMask<Kaiser44100To48000Fast>("Fast", 16000.0, 22500.0, 0.001, 125.0);
+    CheckPrototypeMask<Kaiser44100To48000Medium>("Medium", 18000.0, 24000.0, 0.001, 120.0);
+    CheckPrototypeMask<Kaiser44100To48000High>("High", 19500.0, 24000.0, 0.001, 140.0);
+    CheckPrototypeMask<Kaiser44100To48000Best>("Best", 19500.0, 24000.0, 0.001, 158.0);
     CheckTone44100To48000();
     CheckTone48000To44100();
     CheckRoundTrip();

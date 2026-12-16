@@ -53,28 +53,35 @@ std::complex<double> PrototypeResponse(double freq_hz, double input_rate) {
 }
 
 template <class TCoeff>
-void CheckPrototypeMask(std::string_view name, double input_rate) {
+void CheckPrototypeMask(std::string_view name, double input_rate, double pass_hz,
+                        double stop_check_hz, double ripple_limit_db, double stop_limit_db) {
     double const dc = std::abs(PrototypeResponse<TCoeff>(0.0, input_rate));
     Check(std::abs(dc - 1.0) < 1e-6, std::format("{} prototype DC", name), std::abs(dc - 1.0), 1e-6);
+
+    // Strictly proper check: a direct term would survive at very high frequency.
+    double const high_freq = std::abs(PrototypeResponse<TCoeff>(1.0e9, input_rate));
+    Check(high_freq < 1e-7, std::format("{} no direct term", name), high_freq, 1e-7);
 
     double pass_min = 1e9;
     double pass_max = 0.0;
     for (int i = 0; i <= 256; ++i) {
-        double const f = 20000.0 * static_cast<double>(i) / 256.0;
+        double const f = pass_hz * static_cast<double>(i) / 256.0;
         double const mag = std::abs(PrototypeResponse<TCoeff>(f, input_rate));
         pass_min = std::min(pass_min, mag);
         pass_max = std::max(pass_max, mag);
     }
     double const ripple_db = 20.0 * std::log10(pass_max / pass_min);
-    Check(ripple_db < 0.01, std::format("{} prototype passband ripple dB", name), ripple_db, 0.01);
+    Check(ripple_db < ripple_limit_db, std::format("{} prototype passband ripple dB", name),
+          ripple_db, ripple_limit_db);
 
     double stop_max_db = -1000.0;
     for (int i = 0; i <= 512; ++i) {
-        double const f = 24100.0 + (40000.0 - 24100.0) * static_cast<double>(i) / 512.0;
+        double const f = stop_check_hz + (40000.0 - stop_check_hz) * static_cast<double>(i) / 512.0;
         double const mag = std::abs(PrototypeResponse<TCoeff>(f, input_rate));
         stop_max_db = std::max(stop_max_db, 20.0 * std::log10(std::max(mag, 1e-30)));
     }
-    Check(stop_max_db < -110.0, std::format("{} prototype stopband dB", name), stop_max_db, -110.0);
+    Check(stop_max_db < stop_limit_db, std::format("{} prototype stopband dB", name),
+          stop_max_db, stop_limit_db);
 }
 
 template <class TCoeff>
@@ -207,10 +214,27 @@ void CheckTone48000To44100() {
 } // namespace
 
 int main() {
-    CheckPrototypeMask<Elliptic44100To48000>("44.1k", 44100.0);
-    CheckPrototypeMask<Elliptic48000To44100>("48k", 48000.0);
-    CheckImpulse<Elliptic44100To48000>("44.1k->48k");
-    CheckImpulse<Elliptic48000To44100>("48k->44.1k");
+    static_assert(std::tuple_size_v<decltype(Elliptic44100To48000Fast::kPoleSteps)> == 7);
+    static_assert(std::tuple_size_v<decltype(Elliptic44100To48000Medium::kPoleSteps)> == 9);
+    static_assert(std::tuple_size_v<decltype(Elliptic44100To48000High::kPoleSteps)> == 11);
+    static_assert(std::tuple_size_v<decltype(Elliptic44100To48000Best::kPoleSteps)> == 13);
+    static_assert(!Elliptic44100To48000Fast::kUseDoubleKernel);
+    static_assert(Elliptic44100To48000Best::kUseDoubleKernel);
+
+    CheckPrototypeMask<Elliptic44100To48000Fast>("44.1k Fast", 44100.0, 18500.0, 22500.0, 0.06, -118.0);
+    CheckPrototypeMask<Elliptic48000To44100Fast>("48k Fast", 48000.0, 18500.0, 22500.0, 0.06, -118.0);
+    CheckPrototypeMask<Elliptic44100To48000Medium>("44.1k Medium", 44100.0, 20500.0, 22000.0, 0.05, -115.0);
+    CheckPrototypeMask<Elliptic48000To44100Medium>("48k Medium", 48000.0, 20500.0, 22000.0, 0.05, -115.0);
+    CheckPrototypeMask<Elliptic44100To48000High>("44.1k High", 44100.0, 20500.0, 22100.0, 0.01, -140.0);
+    CheckPrototypeMask<Elliptic48000To44100High>("48k High", 48000.0, 20500.0, 22100.0, 0.01, -140.0);
+    CheckPrototypeMask<Elliptic44100To48000Best>("44.1k Best", 44100.0, 20500.0, 22100.0, 0.01, -160.0);
+    CheckPrototypeMask<Elliptic48000To44100Best>("48k Best", 48000.0, 20500.0, 22100.0, 0.01, -160.0);
+    CheckImpulse<Elliptic44100To48000Fast>("44.1k->48k Fast");
+    CheckImpulse<Elliptic48000To44100Fast>("48k->44.1k Fast");
+    CheckImpulse<Elliptic44100To48000High>("44.1k->48k High");
+    CheckImpulse<Elliptic48000To44100High>("48k->44.1k High");
+    CheckImpulse<Elliptic44100To48000Best>("44.1k->48k Best");
+    CheckImpulse<Elliptic48000To44100Best>("48k->44.1k Best");
     CheckTone44100To48000();
     CheckTone48000To44100();
 

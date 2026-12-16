@@ -196,6 +196,20 @@ private:
 // rational resampler
 // ------------------------------------------------------------
 namespace detail {
+template <class TCoeff>
+concept CResampleFirDoubleKernel = requires {
+    requires static_cast<bool>(TCoeff::kUseDoubleKernel);
+};
+
+template <class TCoeff, bool = CResampleFirDoubleKernel<TCoeff>>
+inline constexpr bool kResampleFirCoeffDoubleKernel = false;
+template <class TCoeff>
+inline constexpr bool kResampleFirCoeffDoubleKernel<TCoeff, true> = TCoeff::kUseDoubleKernel;
+
+template <class T, class TCoeff>
+inline constexpr bool kResampleFirDoubleKernel =
+    std::is_same_v<T, double> || kResampleFirCoeffDoubleKernel<TCoeff>;
+
 template <class T, class TCoeff>
 constexpr auto MakeResampleFirPhaseCoeffs() noexcept {
     constexpr std::size_t kL = static_cast<std::size_t>(TCoeff::kL);
@@ -223,14 +237,16 @@ constexpr auto MakeResampleFirPhaseCoeffs() noexcept {
  * kCoeffs designed at the high rate kL * fs (unity DC gain, cutoff
  * min(1/kL, 1/kM) / 2 in cycles per prototype sample). The class scales the
  * prototype by kL internally, so inject an ordinary unity-gain FIR designed
- * with e.g. Remez exchange.
+ * with e.g. Remez exchange or a windowed sinc. When TCoeff sets kUseDoubleKernel
+ * (or T is double), the history, phase accumulator and dot product run in double
+ * while the interface sample type T stays unchanged.
  *
  * @tparam T sample type
  * @tparam TCoeff compile-time coefficient set from polyphase_resample_fir_coeff
  */
 template <
     class T = float,
-    polyphase_resample_fir_coeff::CResampleFirCoeff TCoeff = polyphase_resample_fir_coeff::Remez44100To48000>
+    polyphase_resample_fir_coeff::CResampleFirCoeff TCoeff = polyphase_resample_fir_coeff::Kaiser44100To48000>
 class PolyphaseResamplerFir {
 public:
     static constexpr std::size_t kL = static_cast<std::size_t>(TCoeff::kL);
@@ -238,12 +254,13 @@ public:
     static constexpr std::size_t kNumTaps = std::tuple_size_v<std::remove_cvref_t<decltype(TCoeff::kCoeffs)>>;
     static constexpr std::size_t kPhaseLen = (kNumTaps + kL - 1) / kL;
     static constexpr std::size_t kMaxOutputsPerTick = (kL + kM - 1) / kM;
+    using KernelSample = std::conditional_t<detail::kResampleFirDoubleKernel<T, TCoeff>, double, T>;
 
     static_assert(kL >= 1 && kM >= 1, "kL and kM must be positive");
     static_assert(kNumTaps >= 1, "kCoeffs must not be empty");
 
     void Reset() noexcept {
-        history_.fill(T{});
+        history_.fill(KernelSample{});
         phase_ = 0;
     }
 
@@ -258,16 +275,16 @@ public:
         for (std::size_t tap = kPhaseLen - 1; tap > 0; --tap) {
             history_[tap] = history_[tap - 1];
         }
-        history_[0] = x;
+        history_[0] = static_cast<KernelSample>(x);
 
         std::size_t count = 0;
         while (phase_ < kL) {
-            T const* coeff = kPhaseCoeffs.data() + phase_ * kPhaseLen;
-            T sum{};
+            KernelSample const* coeff = kPhaseCoeffs.data() + phase_ * kPhaseLen;
+            KernelSample sum{};
             for (std::size_t tap = 0; tap < kPhaseLen; ++tap) {
                 sum += coeff[tap] * history_[tap];
             }
-            out[count++] = sum;
+            out[count++] = static_cast<T>(sum);
             phase_ += kM;
         }
         phase_ -= kL;
@@ -293,8 +310,8 @@ public:
         return out;
     }
 private:
-    static constexpr auto kPhaseCoeffs = detail::MakeResampleFirPhaseCoeffs<T, TCoeff>();
-    std::array<T, kPhaseLen> history_{};
+    static constexpr auto kPhaseCoeffs = detail::MakeResampleFirPhaseCoeffs<KernelSample, TCoeff>();
+    std::array<KernelSample, kPhaseLen> history_{};
     std::size_t phase_{};
 };
 } // namespace qwqdsp_multirate
