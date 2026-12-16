@@ -6,4 +6,5 @@
 #include "resample.hpp"
 #include "resample_coeffs.h"
 #include "resample_iir.hpp"
+#include "resample_iir_fixed.hpp"
 #include "resample_iir_dynamic.hpp"

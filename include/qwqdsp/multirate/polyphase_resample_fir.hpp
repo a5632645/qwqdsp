@@ -1,6 +1,11 @@
 #pragma once
+#include "polyphase_resample_fir_coeff.hpp"
+#include <array>
 #include <cassert>
+#include <cstddef>
 #include <span>
+#include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace qwqdsp_multirate {
@@ -185,5 +190,111 @@ private:
     int each_phase_len_{};
     std::vector<float> phase_coeffs_;
     std::vector<float> phase_state_;
+};
+
+// ------------------------------------------------------------
+// rational resampler
+// ------------------------------------------------------------
+namespace detail {
+template <class T, class TCoeff>
+constexpr auto MakeResampleFirPhaseCoeffs() noexcept {
+    constexpr std::size_t kL = static_cast<std::size_t>(TCoeff::kL);
+    constexpr std::size_t kNumTaps = std::tuple_size_v<std::remove_cvref_t<decltype(TCoeff::kCoeffs)>>;
+    constexpr std::size_t kPhaseLen = (kNumTaps + kL - 1) / kL;
+    std::array<T, kL * kPhaseLen> phases{};
+    for (std::size_t phase = 0; phase < kL; ++phase) {
+        for (std::size_t tap = 0; tap < kPhaseLen; ++tap) {
+            std::size_t const idx = tap * kL + phase;
+            if (idx < kNumTaps) {
+                // Upsampling by L needs L-times gain to keep passband gain at unity.
+                phases[phase * kPhaseLen + tap] =
+                    static_cast<T>(static_cast<double>(TCoeff::kCoeffs[idx]) * static_cast<double>(kL));
+            }
+        }
+    }
+    return phases;
+}
+} // namespace detail
+
+/**
+ * @brief Polyphase FIR rational resampler with compile-time coefficients.
+ *
+ * Converts a stream from fs to fs * kL / kM using a single lowpass prototype
+ * kCoeffs designed at the high rate kL * fs (unity DC gain, cutoff
+ * min(1/kL, 1/kM) / 2 in cycles per prototype sample). The class scales the
+ * prototype by kL internally, so inject an ordinary unity-gain FIR designed
+ * with e.g. Remez exchange.
+ *
+ * @tparam T sample type
+ * @tparam TCoeff compile-time coefficient set from polyphase_resample_fir_coeff
+ */
+template <
+    class T = float,
+    polyphase_resample_fir_coeff::CResampleFirCoeff TCoeff = polyphase_resample_fir_coeff::Remez44100To48000>
+class PolyphaseResamplerFir {
+public:
+    static constexpr std::size_t kL = static_cast<std::size_t>(TCoeff::kL);
+    static constexpr std::size_t kM = static_cast<std::size_t>(TCoeff::kM);
+    static constexpr std::size_t kNumTaps = std::tuple_size_v<std::remove_cvref_t<decltype(TCoeff::kCoeffs)>>;
+    static constexpr std::size_t kPhaseLen = (kNumTaps + kL - 1) / kL;
+    static constexpr std::size_t kMaxOutputsPerTick = (kL + kM - 1) / kM;
+
+    static_assert(kL >= 1 && kM >= 1, "kL and kM must be positive");
+    static_assert(kNumTaps >= 1, "kCoeffs must not be empty");
+
+    void Reset() noexcept {
+        history_.fill(T{});
+        phase_ = 0;
+    }
+
+    /**
+     * @brief Push one input sample and emit the outputs it completes.
+     * @param out caller buffer with room for at least kMaxOutputsPerTick samples
+     * @return number of written output samples, in [0, kMaxOutputsPerTick]
+     */
+    std::size_t Tick(T x, std::span<T> out) noexcept {
+        assert(out.size() >= kMaxOutputsPerTick);
+
+        for (std::size_t tap = kPhaseLen - 1; tap > 0; --tap) {
+            history_[tap] = history_[tap - 1];
+        }
+        history_[0] = x;
+
+        std::size_t count = 0;
+        while (phase_ < kL) {
+            T const* coeff = kPhaseCoeffs.data() + phase_ * kPhaseLen;
+            T sum{};
+            for (std::size_t tap = 0; tap < kPhaseLen; ++tap) {
+                sum += coeff[tap] * history_[tap];
+            }
+            out[count++] = sum;
+            phase_ += kM;
+        }
+        phase_ -= kL;
+        return count;
+    }
+
+    /**
+     * @brief Process one whole input buffer. Call Reset() before each pass.
+     * @return ceil(x.size() * kL / kM) outputs
+     */
+    std::vector<T> Process(std::span<const T> x) {
+        std::vector<T> out;
+        if (x.empty()) {
+            return out;
+        }
+        out.reserve((x.size() * kL + kM - 1) / kM);
+
+        std::array<T, kMaxOutputsPerTick> block{};
+        for (T const v : x) {
+            std::size_t const n = Tick(v, block);
+            out.insert(out.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(n));
+        }
+        return out;
+    }
+private:
+    static constexpr auto kPhaseCoeffs = detail::MakeResampleFirPhaseCoeffs<T, TCoeff>();
+    std::array<T, kPhaseLen> history_{};
+    std::size_t phase_{};
 };
 } // namespace qwqdsp_multirate
