@@ -32,7 +32,7 @@ inline MatchedTptSvf2Params DesignMatchedTptSvf2(float wc, double zeta, float si
     double const v = std::hypot(w2 - s2, 2.0 * zeta * w * s);
     double const kappa = w2 * (2.0 * zeta * zeta - 1.0) + s2;
     double const g = std::numbers::pi_v<double> / std::sqrt(v);
-    double const zeta_z = std::sqrt(std::max(0.0, (v + kappa) / (2.0 * v)));
+    double const zeta_z = std::copysign(std::sqrt(std::max(0.0, (v + kappa) / (2.0 * v))), zeta);
     return {w, s, v, g, zeta_z};
 }
 

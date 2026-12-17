@@ -11,6 +11,7 @@
 #include "slider.hpp"
 
 #include "qwqdsp/convert.hpp"
+#include "qwqdsp/filter/tpt/matched_tpt_svf.hpp"
 #include "qwqdsp/multirate/oversample.hpp"
 #include "qwqdsp/oscillator/polyblep.hpp"
 
@@ -21,6 +22,10 @@
 static float Nonlinear(float x) noexcept;
 
 namespace qwqdsp_filter {
+static float MixMatchedTptSvf2(std::array<float, 3> const& mix, float lp, float bp, float hp) noexcept {
+    return mix[0] * lp + mix[1] * bp + mix[2] * hp;
+}
+
 class SvfTPT {
 public:
     void Reset() noexcept {
@@ -33,10 +38,17 @@ public:
      * @param r2 <0:不稳定 =0:无阻尼 0~1:复共轭极点 >1:分裂成两个单极点
      */
     void SetCoeffSVF(float w, float r2) noexcept {
-        g_ = std::tan(w / 2);
-        R2_ = r2;
-        g1_ = r2 + g_;
-        d_ = 1 / (1 + r2 * g_ + g_ * g_);
+        auto const params = detail::DesignMatchedTptSvf2(w, 0.5 * static_cast<double>(r2), 2.0f, true);
+        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        double const r2_z = 2.0 * params.zeta_z;
+        g_ = static_cast<float>(params.g);
+        g1_ = static_cast<float>(r2_z + params.g);
+        d_ = static_cast<float>(1.0 / (1.0 + r2_z * params.g + params.g * params.g));
+        mix_lp_ = {static_cast<float>(lp[0]), static_cast<float>(lp[1]), static_cast<float>(lp[2])};
+        mix_bp_ = {static_cast<float>(bp[0]), static_cast<float>(bp[1]), static_cast<float>(bp[2])};
+        mix_hp_ = {static_cast<float>(hp[0]), static_cast<float>(hp[1]), static_cast<float>(hp[2])};
     }
 
     void SetCoeffQ(float w, float Q) noexcept {
@@ -47,22 +59,28 @@ public:
      * @return [hp, bp, lp]
      */
     std::array<float, 3> TickMultiMode(float x) noexcept {
-        float hp = (x - g1_ * s1_ - s2_) * d_;
-        float v1 = g_ * hp;
-        float bp = v1 + s1_;
-        float v2 = g_ * bp;
-        float lp = v2 + s2_;
-        s1_ = Nonlinear(bp + v1);
-        s2_ = lp + v2;
-        return {hp, bp, lp};
+        float const raw_hp = (x - g1_ * s1_ - s2_) * d_;
+        float const v1 = g_ * raw_hp;
+        float const raw_bp = v1 + s1_;
+        float const v2 = g_ * raw_bp;
+        float const raw_lp = v2 + s2_;
+        s1_ = Nonlinear(raw_bp + v1);
+        s2_ = raw_lp + v2;
+        return {
+            MixMatchedTptSvf2(mix_hp_, raw_lp, raw_bp, raw_hp),
+            MixMatchedTptSvf2(mix_bp_, raw_lp, raw_bp, raw_hp),
+            MixMatchedTptSvf2(mix_lp_, raw_lp, raw_bp, raw_hp),
+        };
     }
 private:
-    float R2_{};
     float g_{};
     float g1_{};
     float d_{};
     float s1_{};
     float s2_{};
+    std::array<float, 3> mix_lp_{};
+    std::array<float, 3> mix_bp_{};
+    std::array<float, 3> mix_hp_{};
 };
 
 class Ladder {
@@ -198,15 +216,18 @@ public:
             float hp2;
         } output;
 
-        float G = (1 + g_);
+        float const G = (1 + g_);
         float u = x * G * G - G * k_ * s2_ + k_ * s1_;
         u /= (G * G - g_ * k_);
         u = Nonlinear(u);
-        float lp1 = TickLpTPT(u, s1_, glp_);
-        float hp1 = u - lp1;
-        output.lp2 = TickLpTPT(lp1, s2_, glp_);
-        output.bp2 = lp1 - output.lp2;
-        output.hp2 = hp1 - output.bp2;
+        float const lp1 = TickLpTPT(u, s1_, glp_);
+        float const hp1 = u - lp1;
+        float const raw_lp = TickLpTPT(lp1, s2_, glp_);
+        float const raw_bp = lp1 - raw_lp;
+        float const raw_hp = hp1 - raw_bp;
+        output.lp2 = MixMatchedTptSvf2(mix_lp_, raw_lp, raw_bp, raw_hp);
+        output.bp2 = MixMatchedTptSvf2(mix_bp_, raw_lp, raw_bp, raw_hp);
+        output.hp2 = MixMatchedTptSvf2(mix_hp_, raw_lp, raw_bp, raw_hp);
         return output;
     }
 
@@ -215,9 +236,16 @@ public:
      * @param k [0,2] => [实数极点,自震荡]
      */
     void Set(float w, float k) noexcept {
-        g_ = std::tan(w / 2);
-        glp_ = g_ / (1 + g_);
-        k_ = k;
+        auto const params = detail::DesignMatchedTptSvf2(w, 1.0 - 0.5 * static_cast<double>(k), 2.0f, true);
+        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        g_ = static_cast<float>(params.g);
+        glp_ = static_cast<float>(params.g / (1.0 + params.g));
+        k_ = static_cast<float>(2.0 * (1.0 - params.zeta_z));
+        mix_lp_ = {static_cast<float>(lp[0]), static_cast<float>(lp[1]), static_cast<float>(lp[2])};
+        mix_bp_ = {static_cast<float>(bp[0]), static_cast<float>(bp[1]), static_cast<float>(bp[2])};
+        mix_hp_ = {static_cast<float>(hp[0]), static_cast<float>(hp[1]), static_cast<float>(hp[2])};
     }
 private:
     static float TickLpTPT(float x, float& s, float geps) noexcept {
@@ -233,19 +261,28 @@ private:
     float k_{};
     float s1_{};
     float s2_{};
+    std::array<float, 3> mix_lp_{};
+    std::array<float, 3> mix_bp_{};
+    std::array<float, 3> mix_hp_{};
 };
 
 class TransposeSallenKeyTrackingHp {
 public:
     void Set(float lp_w, float hp_w, float k) noexcept {
-        float const lp_g = std::tan(lp_w * 0.5f);
         float const hp_g = std::tan(hp_w * 0.5f);
-        lp_coeff_ = lp_g / (1.0f + lp_g);
+        auto const params = detail::DesignMatchedTptSvf2(lp_w, 1.0 - 0.5 * static_cast<double>(k), 2.0f, true);
+        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        lp_coeff_ = static_cast<float>(params.g / (1.0 + params.g));
         hp_lp_coeff_ = hp_g / (1.0f + hp_g);
-        float const gain = k / (1.0f + hp_g);
+        float const gain = static_cast<float>(2.0 * (1.0 - params.zeta_z)) / (1.0f + hp_g);
         // 保留代数环分母的余量，避免高 LP 截止频率和低 HP 截止频率下出现奇点。
         feedback_gain_ = gain / std::max(1.0f, gain * lp_coeff_ / 0.9f);
         inverse_ = 1.0f / (1.0f - feedback_gain_ * lp_coeff_);
+        mix_lp_ = {static_cast<float>(lp[0]), static_cast<float>(lp[1]), static_cast<float>(lp[2])};
+        mix_bp_ = {static_cast<float>(bp[0]), static_cast<float>(bp[1]), static_cast<float>(bp[2])};
+        mix_hp_ = {static_cast<float>(hp[0]), static_cast<float>(hp[1]), static_cast<float>(hp[2])};
     }
 
     auto Tick(float x) noexcept {
@@ -260,10 +297,14 @@ public:
         float const u = Nonlinear((x + feedback_gain_ * (lp1_offset - hp_state_)) * inverse_);
         float const lp1 = TickLp(u, lp1_state_, lp_coeff_);
         TickLp(lp1, hp_state_, hp_lp_coeff_);
-        float const lp2 = TickLp(lp1, lp2_state_, lp_coeff_);
-        float const bp2 = lp1 - lp2;
-        float const hp2 = (u - lp1) - bp2;
-        return Output{lp2, bp2, hp2};
+        float const raw_lp = TickLp(lp1, lp2_state_, lp_coeff_);
+        float const raw_bp = lp1 - raw_lp;
+        float const raw_hp = (u - lp1) - raw_bp;
+        return Output{
+            MixMatchedTptSvf2(mix_lp_, raw_lp, raw_bp, raw_hp),
+            MixMatchedTptSvf2(mix_bp_, raw_lp, raw_bp, raw_hp),
+            MixMatchedTptSvf2(mix_hp_, raw_lp, raw_bp, raw_hp),
+        };
     }
 
 private:
@@ -281,6 +322,9 @@ private:
     float lp1_state_{};
     float lp2_state_{};
     float hp_state_{};
+    std::array<float, 3> mix_lp_{};
+    std::array<float, 3> mix_bp_{};
+    std::array<float, 3> mix_hp_{};
 };
 
 namespace detail {
