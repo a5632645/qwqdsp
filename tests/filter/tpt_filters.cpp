@@ -6,6 +6,7 @@
 // 其中 g 是该滤波器积分器使用的预扭曲截止增益。失败返回非零退出码。
 #include <qwqdsp/filter/iir_design.hpp>
 #include <qwqdsp/filter/tpt/ladder.hpp>
+#include <qwqdsp/filter/tpt/matched_tpt_svf.hpp>
 #include <qwqdsp/filter/tpt/ladder_8pole.hpp>
 #include <qwqdsp/filter/tpt/one_pole_tpt.hpp>
 #include <qwqdsp/filter/tpt/onepole_tpt_shelf.hpp>
@@ -276,29 +277,38 @@ void CheckSvfShelf() {
 void CheckTransposeSallenKey() {
     constexpr double w0 = 0.2 * kPi;
     constexpr double k = 1.0;
-    double const g = std::tan(w0 / 2.0);
+    constexpr double zeta = 1.0 - 0.5 * k;
 
     qwqdsp_filter::TransposeSallenKey f;
     f.Set(static_cast<float>(w0), static_cast<float>(k));
 
+    qwqdsp_filter::MatchedTPTSvf2 ref_lp;
+    qwqdsp_filter::MatchedTPTSvf2 ref_bp;
+    qwqdsp_filter::MatchedTPTSvf2 ref_hp;
+    ref_lp.SetCoeff(static_cast<float>(w0), static_cast<float>(zeta), 1.0f, 0.0f, 0.0f,
+                    qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true);
+    ref_bp.SetCoeff(static_cast<float>(w0), static_cast<float>(zeta), 0.0f, 1.0f, 0.0f,
+                    qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true);
+    ref_hp.SetCoeff(static_cast<float>(w0), static_cast<float>(zeta), 0.0f, 0.0f, 1.0f,
+                    qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true);
+
     f.Reset();
-    CheckResponse("TransposeSallenKey LP", [&](double x) { return f.Tick(static_cast<float>(x)).lp2; },
-                  [&](double w) {
-                      Complex const s = S(w, g);
-                      return 1.0 / (s * s + (2.0 - k) * s + 1.0);
-                  });
-    f.Reset();
-    CheckResponse("TransposeSallenKey BP", [&](double x) { return f.Tick(static_cast<float>(x)).bp2; },
-                  [&](double w) {
-                      Complex const s = S(w, g);
-                      return s / (s * s + (2.0 - k) * s + 1.0);
-                  });
-    f.Reset();
-    CheckResponse("TransposeSallenKey HP", [&](double x) { return f.Tick(static_cast<float>(x)).hp2; },
-                  [&](double w) {
-                      Complex const s = S(w, g);
-                      return s * s / (s * s + (2.0 - k) * s + 1.0);
-                  });
+    ref_lp.Reset();
+    ref_bp.Reset();
+    ref_hp.Reset();
+    double max_diff_lp = 0.0;
+    double max_diff_bp = 0.0;
+    double max_diff_hp = 0.0;
+    for (size_t n = 0; n < kFftSize; ++n) {
+        float const x = n == 0 ? 1.0f : 0.0f;
+        auto const out = f.Tick(x);
+        max_diff_lp = std::max(max_diff_lp, static_cast<double>(std::abs(out.lp2 - ref_lp.Tick(x))));
+        max_diff_bp = std::max(max_diff_bp, static_cast<double>(std::abs(out.bp2 - ref_bp.Tick(x))));
+        max_diff_hp = std::max(max_diff_hp, static_cast<double>(std::abs(out.hp2 - ref_hp.Tick(x))));
+    }
+    Check(max_diff_lp <= 1e-5, "TransposeSallenKey LP vs matched SVF2", max_diff_lp, 1e-5);
+    Check(max_diff_bp <= 1e-5, "TransposeSallenKey BP vs matched SVF2", max_diff_bp, 1e-5);
+    Check(max_diff_hp <= 1e-5, "TransposeSallenKey HP vs matched SVF2", max_diff_hp, 1e-5);
 }
 
 void CheckTransposeSvf() {
