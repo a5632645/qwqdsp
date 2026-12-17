@@ -345,7 +345,6 @@ static inline double TickTptLp(double x, double& state, double coeff) noexcept {
 }
 } // namespace detail
 
-// TODO: looks like that feedback network 1-bp2 and 2-hp2 are not hp_w? 
 class TransposeSallenKey4Pole {
 public:
     void Set(float w, float zeta) noexcept {
@@ -398,10 +397,9 @@ public:
         lp_coeff_ = lp_g / (1.0 + lp_g);
         hp_coeff_ = hp_g / (1.0 + hp_g);
 
-        // u = x + k1·BP2(u) + k2·HP2(LP2(u))，用两条支路的直通量解 ZDF。
-        double const bp_direct = hp_coeff_ * (1.0 - hp_coeff_);
-        double const hp_direct = lp_coeff_ * (1.0 - hp_coeff_);
-        inverse_ = 1.0 / (1.0 - bp_gain_ * bp_direct - hp_gain_ * hp_direct * hp_direct);
+        // HP1(LP1(u)) and HP2(LP2(u)) both have direct feedthrough; solve the ZDF loop explicitly.
+        double const direct = lp_coeff_ * (1.0 - hp_coeff_);
+        inverse_ = 1.0 / (1.0 - bp_gain_ * direct - hp_gain_ * direct * direct);
 
         hp_mix_ = 1.0 + 2.0 * hp_ratio;
         hp_ratio_squared_ = hp_ratio * hp_ratio;
@@ -412,15 +410,13 @@ public:
         double const lp2_offset = detail::TptLp(lp1_offset, lp_state_[1], lp_coeff_);
         double const hp_lp1_offset = detail::TptLp(lp2_offset, hp_state_[0], hp_coeff_);
         double const hp_lp2_offset = detail::TptLp(hp_lp1_offset, hp_state_[1], hp_coeff_);
-        double const bp_lp1_offset = detail::TptLp(0.0, bp_state_[0], hp_coeff_);
-        double const bp_lp2_offset = detail::TptLp(bp_lp1_offset, bp_state_[1], hp_coeff_);
-        double const bp_offset = bp_lp1_offset - bp_lp2_offset;
+        double const bp_hp_lp_offset = detail::TptLp(lp1_offset, bp_state_, hp_coeff_);
+        double const bp_offset = lp1_offset - bp_hp_lp_offset;
         double const hp_offset = (lp2_offset - hp_lp1_offset) - (hp_lp1_offset - hp_lp2_offset);
         double const feedback = bp_gain_ * bp_offset + hp_gain_ * hp_offset;
         double const u = Nonlinear(static_cast<float>((x + feedback) * inverse_));
-        double const bp_lp1 = detail::TickTptLp(u, bp_state_[0], hp_coeff_);
-        detail::TickTptLp(bp_lp1, bp_state_[1], hp_coeff_);
         double const lp1 = detail::TickTptLp(u, lp_state_[0], lp_coeff_);
+        detail::TickTptLp(lp1, bp_state_, hp_coeff_);
         double const lp2 = detail::TickTptLp(lp1, lp_state_[1], lp_coeff_);
         double const hp_branch_lp1 = detail::TickTptLp(lp2, hp_state_[0], hp_coeff_);
         double const hp_branch_lp2 = detail::TickTptLp(hp_branch_lp1, hp_state_[1], hp_coeff_);
@@ -437,7 +433,7 @@ public:
 
 private:
     std::array<double, 4> lp_state_{};
-    std::array<double, 2> bp_state_{};
+    double bp_state_{};
     std::array<double, 2> hp_state_{};
     double bp_gain_{};
     double hp_gain_{};
