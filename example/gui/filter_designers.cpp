@@ -1,29 +1,25 @@
 // ------------------------------------------------------------
 // 滤波器设计器幅度对比
 //
-// 同一组 GUI 参数(类型 / fc / Q / gain / sigma)同时喂给三个设计器:
-//   - qwqdsp_filter::RBJ         双线性变换的 Audio EQ Cookbook 公式
-//   - qwqdsp_filter::MatchBiquad Vicanek 的匹配拟合(脉冲响应不变式)
-//   - qwqdsp_filter::Ivantsov    Ivantsov 的"理想双线性"(decramped)拟合
+// 同一组 GUI 参数(类型 / fc / Q / gain / sigma)同时喂给两个设计器:
+//   - qwqdsp_filter::RBJ      双线性变换的 Audio EQ Cookbook 公式
+//   - qwqdsp_filter::Ivantsov Ivantsov 的"理想双线性"(decramped)拟合
 // 并把 qwqdsp_filter::AnalogResponce 的模拟原型幅度画成参考线。
 //
 // 参考线的频率轴约定是**直接轴**: 模拟频率 = 数字频率(ωa = 2πf), 不做预畸变。
 // 各设计器相对参考的表现:
-//   - MatchBiquad 与参考重合(shelf 实测相差 < 0.0001dB), 设计目标就是直接轴;
-//   - Ivantsov 也瞄准直接轴, 同样贴得很近, 但它是**拟合**而不是精确映射:
+//   - Ivantsov 瞄准直接轴, 贴得很近, 但它是**拟合**而不是精确映射:
 //     等效模拟频率会随频率上飘(低通 fc=1k σ=2 时 20kHz 处约 1.105·f),
 //     所以高频段仍会离开参考(低通 20kHz 处约 1.7dB), 且偏差随 sigma 变化;
 //   - RBJ 的设计目标是**预畸变轴** ωa = 2·fs·tan(πf/fs), 所以必然在高频段
 //     大幅离开参考(低通 20kHz 处约 18dB)。
 // 这些都是频率轴的约定差异, 不是设计错误, 界面上固定文字说明了这一点。
 //
-// 覆盖范围与三个设计器的非对称性:
+// 覆盖范围与两个设计器的非对称性:
 //   - 两极点共有族: lowpass / highpass / bandpass(norm) / notch /
 //     peaking / lowshelf / highshelf / tiltshelf / allpass;
-//   - Ivantsov 没有: bandpass(峰值=Q);
-//   - 一阶: 三个设计器都提供 lp / hp / highshelf / lowshelf / tiltshelf;
-//     RBJ 与 Ivantsov 另外提供 ap(幅度恒为 1, 面板上看不出差别),
-//     只有"一阶全通"这一格 MatchBiquad 没有(库里未实现该类型);
+//   - 一阶: 两个设计器都提供 lp / hp / highshelf / lowshelf / tiltshelf;
+//     都另外提供 ap(幅度恒为 1, 面板上看不出差别);
 //   - 未收录: RBJ::BandpassKeep0Precise(需要两个频率参数)、RBJ::Dicimate(固定 Q)。
 //
 // ⚠ raylib 内置字体只有 ASCII 字形: 界面文字必须用 ASCII, 中文只出现在注释里。
@@ -47,7 +43,6 @@
 #include "qwqdsp/filter/analog_responce.hpp"
 #include "qwqdsp/filter/biquad_coeff.hpp"
 #include "qwqdsp/filter/ivantsov.hpp"
-#include "qwqdsp/filter/match_biquad.hpp"
 #include "qwqdsp/filter/rbj.hpp"
 
 // ------------------------------------------------------------
@@ -96,7 +91,6 @@ static constexpr Color kZeroLineColor{92, 92, 92, 255};
 static constexpr Color kMarkerColor{122, 122, 122, 255};
 static constexpr Color kRefColor{255, 255, 255, 255};
 static constexpr Color kRbjColor{0, 228, 48, 255};
-static constexpr Color kMbColor{255, 161, 0, 255};
 static constexpr Color kIvColor{80, 180, 255, 255};
 
 /**
@@ -115,11 +109,10 @@ struct Dash {
 };
 /// 实线样式
 static constexpr Dash kSolidDash{0, 0, 0};
-/// 三个设计器的短划周期相同、相位依次错开, 保证重合处能交替显示
+/// 两个设计器的短划周期相同、相位错开半个周期, 保证重合处能交替显示
 static constexpr int kDashPeriod = 18;
-static constexpr Dash kFirstDash{6, kDashPeriod, 0};
-static constexpr Dash kSecondDash{6, kDashPeriod, 6};
-static constexpr Dash kThirdDash{6, kDashPeriod, 12};
+static constexpr Dash kFirstDash{9, kDashPeriod, 0};
+static constexpr Dash kSecondDash{9, kDashPeriod, 9};
 /// 参考线画成上下各外扩这么多像素的"带", 让设计器曲线落在带内也仍然看得见。
 /// ⚠ DrawLineEx 的 thickness 是沿垂线方向外扩的: 对竖直线段是**横向**变粗,
 ///   所以这里必须用手工外扩, 不能靠 thickness。
@@ -211,8 +204,6 @@ struct DesignSet {
     bool has_analog = false;
     qwqdsp_filter::BiquadCoeff rbj{};
     bool has_rbj = false;
-    qwqdsp_filter::BiquadCoeff mb{};
-    bool has_mb = false;
     qwqdsp_filter::BiquadCoeff iv{};
     bool has_iv = false;
 };
@@ -223,15 +214,11 @@ struct CurveCache {
     std::array<float, kPlotColumns> analog_high{};
     std::array<float, kPlotColumns> rbj_low{};
     std::array<float, kPlotColumns> rbj_high{};
-    std::array<float, kPlotColumns> mb_low{};
-    std::array<float, kPlotColumns> mb_high{};
     std::array<float, kPlotColumns> iv_low{};
     std::array<float, kPlotColumns> iv_high{};
     /// 与参考的最大偏差, 以及出现偏差的频率; dev_hz 保持 0 表示偏差恒为 0
     float rbj_dev_db = 0.0f;
     float rbj_dev_hz = 0.0f;
-    float mb_dev_db = 0.0f;
-    float mb_dev_hz = 0.0f;
     float iv_dev_db = 0.0f;
     float iv_dev_hz = 0.0f;
 };
@@ -308,12 +295,11 @@ static float digitalDb(qwqdsp_filter::BiquadCoeff const& coeff, float w) noexcep
  * @param params 设计参数
  * @return 模拟原型参考与两个设计器的系数; has_* 表示该项是否可用
  * @note 参考取**直接轴**: 模拟原型的截止频率就是 fc 对应的数字角频率 wc,
- *       不做预畸变。这正是 MatchBiquad 的设计目标(RBJ 的目标是预畸变轴)。
+ *       不做预畸变。这也是 Ivantsov 的设计目标(RBJ 的目标是预畸变轴)。
  */
 static DesignSet makeDesign(Params const& params) {
     using qwqdsp_filter::AnalogResponce;
     using qwqdsp_filter::Ivantsov;
-    using qwqdsp_filter::MatchBiquad;
     using qwqdsp_filter::RBJ;
 
     float const wc = static_cast<float>(2.0 * std::numbers::pi * static_cast<double>(params.fc) / kFs);
@@ -324,7 +310,6 @@ static DesignSet makeDesign(Params const& params) {
     float const a40 = std::pow(10.0f, g / 40.0f);
 
     RBJ rbj;
-    MatchBiquad mb;
     Ivantsov iv;
     float const sigma = params.sigma;
     DesignSet out;
@@ -338,8 +323,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Lowpass(wc, q);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Lowpass(wc, q);
-            out.has_mb = true;
             out.iv = iv.Lowpass(wc, q, sigma);
             out.has_iv = true;
             break;
@@ -351,8 +334,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Highpass(wc, q);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Highpass(wc, q);
-            out.has_mb = true;
             out.iv = iv.Highpass(wc, q, sigma);
             out.has_iv = true;
             break;
@@ -364,8 +345,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Bandpass(wc, q);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Bandpass(wc, q);
-            out.has_mb = true;
             out.iv = iv.BandpassQ(wc, q, sigma);
             out.has_iv = true;
             break;
@@ -377,8 +356,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.BandpassKeep0(wc, q);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.NormBandpass(wc, q);
-            out.has_mb = true;
             out.iv = iv.Bandpass(wc, q, sigma);
             out.has_iv = true;
             break;
@@ -390,8 +367,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Notch(wc, q);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Notch(wc, q);
-            out.has_mb = true;
             out.iv = iv.Notch(wc, q, sigma);
             out.has_iv = true;
             break;
@@ -403,8 +378,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Peak(wc, q, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Peaking(wc, q, g);
-            out.has_mb = true;
             out.iv = iv.Peaking(wc, q, g, sigma);
             out.has_iv = true;
             break;
@@ -416,8 +389,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Lowshelf(wc, q, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Lowshelf(wc, q, g);
-            out.has_mb = true;
             out.iv = iv.Lowshelf(wc, q, g, sigma);
             out.has_iv = true;
             break;
@@ -429,22 +400,17 @@ static DesignSet makeDesign(Params const& params) {
             rbj.HighShelf(wc, q, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Highshelf(wc, q, g);
-            out.has_mb = true;
             out.iv = iv.Highshelf(wc, q, g, sigma);
             out.has_iv = true;
             break;
         case Kind::Tiltshelf:
-            // RBJ 没有倾斜 shelf, 这一格只有 MatchBiquad 与模拟原型
             out.analog_db = [wc, q, sqrt_a80](float wa) {
                 AnalogResponce a;
                 return toDb(a.Tiltshelf(wa, wc, q, sqrt_a80));
             };
-            out.mb = mb.Tiltshelf(wc, q, g);
             rbj.Tiltshelf(wc, q, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.has_mb = true;
             out.iv = iv.Tiltshelf(wc, q, g, sigma);
             out.has_iv = true;
             break;
@@ -456,8 +422,6 @@ static DesignSet makeDesign(Params const& params) {
             rbj.Allpass(wc, q);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.mb = mb.Allpass(wc, q);
-            out.has_mb = true;
             out.iv = iv.Allpass(wc, q, sigma);
             out.has_iv = true;
             break;
@@ -466,11 +430,9 @@ static DesignSet makeDesign(Params const& params) {
                 AnalogResponce a;
                 return toDb(a.HighshelfOnepole(wa, wc, a40));
             };
-            out.mb = mb.HighshelfOnepole(wc, g);
             rbj.HighshelfOnepole(wc, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.has_mb = true;
             out.iv = iv.HighshelfOnepole(wc, g, sigma);
             out.has_iv = true;
             break;
@@ -479,11 +441,9 @@ static DesignSet makeDesign(Params const& params) {
                 AnalogResponce a;
                 return toDb(a.LowshelfOnepole(wa, wc, a40));
             };
-            out.mb = mb.LowshelfOnepole(wc, g);
             rbj.LowshelfOnepole(wc, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.has_mb = true;
             out.iv = iv.LowshelfOnepole(wc, g, sigma);
             out.has_iv = true;
             break;
@@ -492,11 +452,9 @@ static DesignSet makeDesign(Params const& params) {
                 AnalogResponce a;
                 return toDb(a.TiltshelfOnepole(wa, wc, a40));
             };
-            out.mb = mb.TiltshelfOnepole(wc, g);
             rbj.TiltshelfOnepole(wc, g);
             out.rbj = rbj.ToBiquadCoeff();
             out.has_rbj = true;
-            out.has_mb = true;
             out.iv = iv.TiltshelfOnepole(wc, g, sigma);
             out.has_iv = true;
             break;
@@ -505,8 +463,6 @@ static DesignSet makeDesign(Params const& params) {
                 AnalogResponce a;
                 return toDb(a.LowpassOnepole(wa, wc));
             };
-            out.mb = mb.LowpassOnepole(wc);
-            out.has_mb = true;
             out.iv = iv.LowpassOnepole(wc, sigma);
             rbj.LowpassOnepole(wc);
             out.rbj = rbj.ToBiquadCoeff();
@@ -518,8 +474,6 @@ static DesignSet makeDesign(Params const& params) {
                 AnalogResponce a;
                 return toDb(a.HighpassOnepole(wa, wc));
             };
-            out.mb = mb.HighpassOnepole(wc);
-            out.has_mb = true;
             out.iv = iv.HighpassOnepole(wc, sigma);
             rbj.HighpassOnepole(wc);
             out.rbj = rbj.ToBiquadCoeff();
@@ -552,8 +506,6 @@ static DesignSet makeDesign(Params const& params) {
 static void sampleCurves(DesignSet const& design, CurveCache& curve) {
     curve.rbj_dev_db = 0.0f;
     curve.rbj_dev_hz = 0.0f;
-    curve.mb_dev_db = 0.0f;
-    curve.mb_dev_hz = 0.0f;
     curve.iv_dev_db = 0.0f;
     curve.iv_dev_hz = 0.0f;
 
@@ -562,8 +514,6 @@ static void sampleCurves(DesignSet const& design, CurveCache& curve) {
         float analog_high = -1.0e30f;
         float rbj_low = 1.0e30f;
         float rbj_high = -1.0e30f;
-        float mb_low = 1.0e30f;
-        float mb_high = -1.0e30f;
         float iv_low = 1.0e30f;
         float iv_high = -1.0e30f;
 
@@ -575,7 +525,6 @@ static void sampleCurves(DesignSet const& design, CurveCache& curve) {
 
             float const analog_db = design.analog_db(w);
             float const rbj_db = design.has_rbj ? digitalDb(design.rbj, w) : 0.0f;
-            float const mb_db = design.has_mb ? digitalDb(design.mb, w) : 0.0f;
             float const iv_db = design.has_iv ? digitalDb(design.iv, w) : 0.0f;
 
             analog_low = std::min(analog_low, analog_db);
@@ -583,10 +532,6 @@ static void sampleCurves(DesignSet const& design, CurveCache& curve) {
             if (design.has_rbj) {
                 rbj_low = std::min(rbj_low, rbj_db);
                 rbj_high = std::max(rbj_high, rbj_db);
-            }
-            if (design.has_mb) {
-                mb_low = std::min(mb_low, mb_db);
-                mb_high = std::max(mb_high, mb_db);
             }
             if (design.has_iv) {
                 iv_low = std::min(iv_low, iv_db);
@@ -600,13 +545,6 @@ static void sampleCurves(DesignSet const& design, CurveCache& curve) {
                     if (dev > curve.rbj_dev_db) {
                         curve.rbj_dev_db = dev;
                         curve.rbj_dev_hz = freq_f;
-                    }
-                }
-                if (design.has_mb) {
-                    float const dev = std::abs(mb_db - analog_db);
-                    if (dev > curve.mb_dev_db) {
-                        curve.mb_dev_db = dev;
-                        curve.mb_dev_hz = freq_f;
                     }
                 }
                 if (design.has_iv) {
@@ -623,8 +561,6 @@ static void sampleCurves(DesignSet const& design, CurveCache& curve) {
         curve.analog_high[column] = analog_high;
         curve.rbj_low[column] = rbj_low;
         curve.rbj_high[column] = rbj_high;
-        curve.mb_low[column] = mb_low;
-        curve.mb_high[column] = mb_high;
         curve.iv_low[column] = iv_low;
         curve.iv_high[column] = iv_high;
     }
@@ -789,7 +725,7 @@ static void drawCurve(std::array<float, kPlotColumns> const& low, std::array<flo
 static void drawLegend(Rectangle bound, DesignSet const& design) {
     constexpr float kSwatch = 26.0f;
     constexpr float kLineHeight = 17.0f;
-    constexpr int kRows = 4;
+    constexpr int kRows = 3;
 
     struct Row {
         char const* name;
@@ -801,8 +737,7 @@ static void drawLegend(Rectangle bound, DesignSet const& design) {
         {
          {"analog prototype", kRefColor, true, kSolidDash},
          {"RBJ", kRbjColor, design.has_rbj, kFirstDash},
-         {"MatchBiquad", kMbColor, design.has_mb, kSecondDash},
-         {"Ivantsov", kIvColor, design.has_iv, kThirdDash},
+         {"Ivantsov", kIvColor, design.has_iv, kSecondDash},
          }
     };
 
@@ -1048,19 +983,16 @@ int main() {
             drawGrid();
             drawMarkers(g_params, info);
             // 参考线画成一条"带"(实线, 上下各外扩 1.5px), 设计器的虚线正好画在带
-            // **中心**: 全部重合时表现为带中央三色短划交替, 一眼能看出"都贴着参考";
+            // **中心**: 全部重合时表现为带中央两色短划交替, 一眼能看出"都贴着参考";
             // 偏离时短划就跑到带外面去了。
-            // 三个设计器各占虚线周期的 1/3 且相位错开, 这样任意两者重合时都能交替
+            // 两个设计器各占虚线周期的一半且相位错开, 这样两者重合时也能交替
             // 显示; 它们合起来仍覆盖每一列, 所以陡峭段上的曲线也不会断开。
             drawCurve(g_curve.analog_low, g_curve.analog_high, kRefColor, kRefBandPx);
             if (g_design.has_rbj) {
                 drawCurve(g_curve.rbj_low, g_curve.rbj_high, kRbjColor, 0.0f, kFirstDash);
             }
-            if (g_design.has_mb) {
-                drawCurve(g_curve.mb_low, g_curve.mb_high, kMbColor, 0.0f, kSecondDash);
-            }
             if (g_design.has_iv) {
-                drawCurve(g_curve.iv_low, g_curve.iv_high, kIvColor, 0.0f, kThirdDash);
+                drawCurve(g_curve.iv_low, g_curve.iv_high, kIvColor, 0.0f, kSecondDash);
             }
 
             // ----- 文字信息(旋钮右侧) 与 图例(最右侧) -----
@@ -1086,24 +1018,21 @@ int main() {
                 drawLine(std::format("kind: {} ({}-pole)", info.name, info.poles), RAYWHITE);
                 // 每种类型的说明都实测在 info_width 内(最长的两条约 340px), 所以限一行
                 drawWrapped(kindHint(info), RAYWHITE, 1);
-                drawLine(std::format("RBJ         : {}",
+                drawLine(std::format("RBJ        : {}",
                                      deviationText(g_design.has_rbj, g_curve.rbj_dev_db, g_curve.rbj_dev_hz)),
                          g_design.has_rbj ? kRbjColor : DARKGRAY);
-                drawLine(std::format("MatchBiquad : {}",
-                                     deviationText(g_design.has_mb, g_curve.mb_dev_db, g_curve.mb_dev_hz)),
-                         g_design.has_mb ? kMbColor : DARKGRAY);
-                drawLine(std::format("Ivantsov    : {}",
+                drawLine(std::format("Ivantsov   : {}",
                                      deviationText(g_design.has_iv, g_curve.iv_dev_db, g_curve.iv_dev_hz)),
                          g_design.has_iv ? kIvColor : DARKGRAY);
 
-                drawLegend(Rectangle{752.0f, static_cast<float>(knob_y), 200.0f, 4.0f * 17.0f + 8.0f}, g_design);
+                drawLegend(Rectangle{752.0f, static_cast<float>(knob_y), 200.0f, 3.0f * 17.0f + 8.0f}, g_design);
             }
 
             // ----- 脚注: 频率轴约定 + 偏差定义 + 操作提示 -----
             DrawText(
-                "ref = analog prototype on the DIRECT axis (wa = 2*pi*f, no prewarp). MatchBiquad and Ivantsov "
-                "target this axis; RBJ targets the PREWARPED axis (wa = 2*fs*tan(pi*f/fs)) and so must leave the "
-                "ref at high frequencies.",
+                "ref = analog prototype on the DIRECT axis (wa = 2*pi*f, no prewarp). Ivantsov targets this axis; "
+                "RBJ targets the PREWARPED axis (wa = 2*fs*tan(pi*f/fs)) and so must leave the ref at high "
+                "frequencies.",
                 10, 574, kLabelFontSize, GRAY);
             DrawText(
                 "Ivantsov's match is a fit, not an exact map: its effective analog frequency reaches about 1.1*f "

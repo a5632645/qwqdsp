@@ -163,7 +163,7 @@ public:
      * @param wc 数字中心角频率 (rad/sample)
      * @param Q 品质因子 (notebook 里的 zeta = 1/(2Q))
      * @param sigma 算法形状参数
-     * @note 峰值增益恒为 1 (0dB), 与 Q 无关 —— 对应 RBJ::BandpassKeep0 / MatchBiquad::NormBandpass
+     * @note 峰值增益恒为 1 (0dB), 与 Q 无关 —— 对应 RBJ::BandpassKeep0
      *       的归一化约定, 而不是 RBJ::Bandpass(峰值增益 = Q)那一套
      */
     BiquadCoeff Bandpass(float wc, float Q, float sigma = kDefaultSigma) noexcept {
@@ -177,7 +177,7 @@ public:
     }
 
     /**
-     * @brief 二阶带通, 峰值增益 = Q (与 RBJ::Bandpass / MatchBiquad::Bandpass 同约定)
+     * @brief 二阶带通, 峰值增益 = Q (与 RBJ::Bandpass 同约定)
      * @param wc 数字中心角频率 (rad/sample)
      * @param Q 品质因子 (notebook 里的 zeta = 1/(2Q))
      * @param sigma 算法形状参数
