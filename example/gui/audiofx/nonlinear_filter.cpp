@@ -276,7 +276,9 @@ public:
         auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
         lp_coeff_ = static_cast<float>(params.g / (1.0 + params.g));
         hp_lp_coeff_ = hp_g / (1.0f + hp_g);
-        float const gain = static_cast<float>(2.0 * (1.0 - params.zeta_z)) / (1.0f + hp_g);
+        // The LP-HP loop reaches zero phase at sqrt(g * hp_g), with magnitude g / (g + hp_g).
+        double const critical_gain = 1.0 + hp_g / params.g;
+        float const gain = static_cast<float>(critical_gain * (1.0 - params.zeta_z) / (1.0 + hp_g));
         // 保留代数环分母的余量，避免高 LP 截止频率和低 HP 截止频率下出现奇点。
         feedback_gain_ = gain / std::max(1.0f, gain * lp_coeff_ / 0.9f);
         inverse_ = 1.0f / (1.0f - feedback_gain_ * lp_coeff_);
@@ -392,8 +394,10 @@ public:
         double const hp_g = std::tan(static_cast<double>(hp_w) * 0.5);
         double const hp_ratio = hp_g / lp_g;
         double const t = std::sqrt(1.0 + zeta);
-        bp_gain_ = 4.0 - 2.0 * t;
-        hp_gain_ = -2.0 * (t - 1.0) * (t - 1.0);
+        // Restore the equal-cutoff peak of 1/2 for each LP-HP pair in the feedback paths.
+        double const normalization = 0.5 * (1.0 + hp_ratio);
+        bp_gain_ = (4.0 - 2.0 * t) * normalization;
+        hp_gain_ = -2.0 * (t - 1.0) * (t - 1.0) * normalization * normalization;
         lp_coeff_ = lp_g / (1.0 + lp_g);
         hp_coeff_ = hp_g / (1.0 + hp_g);
 
