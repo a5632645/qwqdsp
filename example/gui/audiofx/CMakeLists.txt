@@ -2,7 +2,6 @@
 # Audio FX (GUI)
 # ------------------------------------------------------------
 add_qwqdsp_gui_example(echo echo.cpp)
-add_qwqdsp_gui_example(reverb_rt reverb.cpp)
 add_qwqdsp_gui_example(pitch_quantize_rt pitch_quantize_rt.cpp)
 add_qwqdsp_gui_example(psola_rt psola_rt.cpp)
 add_qwqdsp_gui_example(filters filters.cpp NO_MINIAUDIO)
