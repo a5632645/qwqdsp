@@ -15,11 +15,7 @@
 #include "reassignment/spectrogram_column.hpp"
 #include "reassignment/spectrogram_frame.hpp"
 #include "reassignment/tf_derivative_reassignment_frame.hpp"
-#include "reassignment/tf_derivative_reassignment_frame_conv.hpp"
-#include "reassignment/tf_phase_vocoder_reassignment_frame.hpp"
-#include "reassignment/tf_phase_vocoder_reassignment_frame_conv.hpp"
 #include "reassignment/nc_reassignment_frame.hpp"
-#include "reassignment/nc_time_reassignment_frame.hpp"
 #include "reassignment/windowless_nc_frame.hpp"
 #include "reassignment/windowless_nc_reassign_frame.hpp"
 #include "reassignment/tf_reassignment_frame.hpp"
@@ -94,14 +90,9 @@ enum class FrameType : int {
     kFreqReassignment,
     kTimeReassignment,
     kTfReassignment,
-    kTfPhaseVocoder,
-    kTfPhaseVocoderPeak,
     kTfDerivative,
     kTfDerivativePeak,
-    kTfPhaseVocoderConv,
-    kTfDerivativeConv,
     kNcMethod,
-    kNcTimeMethod,
     kWindowlessNc,
     kWindowlessNcTf,
     kWindowlessNcFreq,
@@ -116,14 +107,9 @@ static constexpr const char* kFrameNames[] = {
     "Frequency Reassignment",
     "Time Reassignment",
     "Time-Frequency Reassignment",
-    "Phase Vocoder Reassignment",
-    "Phase Vocoder + Peak Filter",
     "Derivative Reassignment",
     "Derivative + Peak Filter",
-    "Phase Vocoder + Convergence",
-    "Derivative + Convergence",
     "NC Method",
-    "NC Time",
     "Windowless NC",
     "Windowless NC TF",
     "Windowless NC Freq",
@@ -135,14 +121,9 @@ static SpectrogramFrame<ColorMap> f_sp;
 static FreqReassignmentFrame<ColorMap> f_freq;
 static TimeReassignmentFrame<ColorMap> f_time;
 static TfReassignmentFrame<ColorMap> f_tf;
-static TfPhaseVocoderReassignmentFrame<ColorMap, false> f_pv;
-static TfPhaseVocoderReassignmentFrame<ColorMap, true> f_pv_pk;
 static TfDerivativeReassignmentFrame<ColorMap, false> f_deriv;
 static TfDerivativeReassignmentFrame<ColorMap, true> f_deriv_pk;
-static TfPhaseVocoderReassignmentFrameConv<ColorMap> f_pv_conv;
-static TfDerivativeReassignmentFrameConv<ColorMap> f_deriv_conv;
 static NcReassignmentFrame<ColorMap> f_nc;
-static NcTimeReassignmentFrame<ColorMap> f_nc_time;
 static WindowlessNcFrame<ColorMap> f_windowless;
 static WindowlessNcReassignFrame<ColorMap> f_windowless_tf;
 static WindowlessNcReassignFrame<ColorMap, NcReassignMode::kFreq> f_windowless_nc_freq;
@@ -184,30 +165,15 @@ static constexpr FrameParams kFrameParams[] = {
     // kTfReassignment
     {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
      "freq: cross-spectrum phase diff | time: group delay of roll(X_h,1)"},
-    // kTfPhaseVocoder
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
-     "freq: phase vocoder dphi | time: time-weighted window"},
-    // kTfPhaseVocoderPeak
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
-     "freq: phase vocoder dphi | time: time-weighted window | + Loris sidelobe reject"},
     // kTfDerivative
     {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
      "freq: derivative window | time: time-weighted window"},
     // kTfDerivativePeak
     {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
      "freq: derivative window | time: time-weighted window | + Loris sidelobe reject"},
-    // kTfPhaseVocoderConv
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
-     "freq: phase vocoder dphi | time: time-weighted window | + conv weight (drop 0.3-0.7)"},
-    // kTfDerivativeConv
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
-     "freq: derivative window | time: time-weighted window | + conv weight (drop 0.3-0.7)"},
     // kNcMethod
     {kNcZeroPad, true, false, 0, 0.0f, 0.0f, kWindowLessNcDbFloor,
      "NC: negative correlation of the bin pair"},
-    // kNcTimeMethod
-    {kNcZeroPad, true, false, kFftSize / kHopSize, 0.0f, 0.0f, kWindowLessNcDbFloor,
-     "NC: negative correlation of the bin pair | time: group delay of roll(X,1)"},
     // kWindowlessNc
     {0, false, true, 0, kNcMinPeriodsFloor, 0.0f, kWindowLessNcDbFloor,
      "NC: sliding DFT per bin | time axis: window center (no reassignment)"},
@@ -222,7 +188,7 @@ static constexpr FrameParams kFrameParams[] = {
      "+ time reassignment"},
 };
 static_assert(std::size(kFrameParams) == static_cast<int>(FrameType::kCount));
-static_assert(static_cast<int>(FrameType::kCount) == kSelectorCols * kSelectorRows);
+static_assert(static_cast<int>(FrameType::kCount) <= kSelectorCols * kSelectorRows);
 
 /**
  * @brief 无窗 NC 各 bin 实际使用的窗长范围（样本）
@@ -347,7 +313,7 @@ static void DrawFrameParams() {
             line2 += std::format(" | reassign < {:.0f} Hz", params.reassign_max_hz);
     }
     else {
-        // NC 类的「bin 对」间距 = 零填充倍数（见 NcReassignmentFrame / NcTimeReassignmentFrame）
+        // NC 类的「bin 对」间距 = 零填充倍数（见 NcReassignmentFrame）
         if (params.rect_window)
             line2 = std::format("NC bin pair: rect FFT (k, k+{}) | ", params.zero_pad);
         if (params.sub_columns > 0)
@@ -385,29 +351,14 @@ extern "C" void MaCaptureCallback(ma_device* pDevice, void* pOutput, const void*
         case FrameType::kTfReassignment:
             column_.ProcessAudio({src, frameCount}, f_tf, push);
             break;
-        case FrameType::kTfPhaseVocoder:
-            column_.ProcessAudio({src, frameCount}, f_pv, push);
-            break;
-        case FrameType::kTfPhaseVocoderPeak:
-            column_.ProcessAudio({src, frameCount}, f_pv_pk, push);
-            break;
         case FrameType::kTfDerivative:
             column_.ProcessAudio({src, frameCount}, f_deriv, push);
             break;
         case FrameType::kTfDerivativePeak:
             column_.ProcessAudio({src, frameCount}, f_deriv_pk, push);
             break;
-        case FrameType::kTfPhaseVocoderConv:
-            column_.ProcessAudio({src, frameCount}, f_pv_conv, push);
-            break;
-        case FrameType::kTfDerivativeConv:
-            column_.ProcessAudio({src, frameCount}, f_deriv_conv, push);
-            break;
         case FrameType::kNcMethod:
             column_.ProcessAudio({src, frameCount}, f_nc, push);
-            break;
-        case FrameType::kNcTimeMethod:
-            column_.ProcessAudio({src, frameCount}, f_nc_time, push);
             break;
         case FrameType::kWindowlessNc:
             column_.ProcessAudio({src, frameCount}, f_windowless, push);
@@ -489,14 +440,9 @@ int main(void) {
     f_freq.Init(kSampleRate, kFftSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_time.Init(kSampleRate, kFftSize, kHopSize, kZeroPadSimple, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_tf.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
-    f_pv.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
-    f_pv_pk.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_deriv.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_deriv_pk.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
-    f_pv_conv.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
-    f_deriv_conv.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_nc.Init(kSampleRate, kFftSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax, kWindowLessNcDbFloor);
-    f_nc_time.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax, kWindowLessNcDbFloor);
     f_windowless.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax, kWindowLessNcDbFloor,
                       kNcBandwidthScale);
     f_windowless_tf.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax,
