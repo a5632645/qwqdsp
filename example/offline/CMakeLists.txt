@@ -39,10 +39,6 @@ add_qwqdsp_example(pitch_osc pitch/pitch_osc.cpp)
 add_qwqdsp_example(pmpm-vs-pyin pitch/pmpm_vs_pyin.cpp)
 add_qwqdsp_example(pyin-vis pitch/pyin_vis.cpp EXTRA_LIBS qwqdsp_support_stb_image)
 
-if(QWQDSP_USE_EIGEN)
-    add_qwqdsp_example(swift_f0-vis pitch/swift_f0_vis.cpp EXTRA_LIBS qwqdsp_support_stb_image)
-endif()
-
 # ----- Spectral -----
 add_qwqdsp_example(dft_filter_bank spectral/dft_filter_bank.cpp)
 add_qwqdsp_example(fold spectral/fold.cpp)

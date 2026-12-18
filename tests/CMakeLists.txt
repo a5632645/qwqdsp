@@ -36,21 +36,15 @@ add_qwqdsp_test(ifft_random_phase spectral/ifft_random_phase.cpp)
 
 add_qwqdsp_test(dsf synth/dsf.cpp)
 
-if(QWQDSP_USE_EIGEN)
-    add_qwqdsp_test(swift_f0 pitch/swift_f0.cpp)
-endif()
-
 add_qwqdsp_test(minimax_sine minimax_sine_test.cpp)
 
 # ------------------------------------------------------------
 # 慢测试打 slow 标签
 #
 # 收尾默认只跑快集：`ctest -LE slow`（实测 24 例 ≈ 7 s），跑全量留给交付/大改前。
-# 口径：单例 Debug 下 > 5 s 就登记进来。目前 swift_f0 ≈ 33–37 s，占全部测试时间的 ~80%
-#（Debug 下跑神经网络推理，与输入长度无关——它用的是 1 秒合成正弦）。
-# 改了对应子系统时仍要单独跑：`ctest -R swift_f0`。
+# 口径：单例 Debug 下 > 5 s 就登记进来。
 # ------------------------------------------------------------
-set(QWQDSP_SLOW_TESTS swift_f0)
+set(QWQDSP_SLOW_TESTS)
 foreach(_slow IN LISTS QWQDSP_SLOW_TESTS)
     if(TARGET qwqdsp-test-${_slow})
         set_tests_properties(qwqdsp-test-${_slow} PROPERTIES LABELS slow)

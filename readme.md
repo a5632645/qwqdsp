@@ -14,7 +14,7 @@
 
 | 依赖 | 开关 | 说明 |
 |------|------|------|
-| **Eigen3** | `QWQDSP_HAVE_EIGEN`（由外部定义） | 启用 `rls_filter`、`swift_f0` 等（外部提供 Eigen 并负责 include） |
+| **Eigen3** | `QWQDSP_HAVE_EIGEN`（由外部定义） | 启用 `rls_filter` 等（外部提供 Eigen 并负责 include） |
 | **PFFFT** | 默认 | 实数和复数 FFT 后端，由 CMake 目标 `qwqdsp` 自动链接 |
 | **Intel IPP** | `QWQDSP_HAVE_IPP`（由外部定义） | 优先使用 IPP 后端（外部提供 IPP 并链接） |
 | **Apple Accelerate** | `QWQDSP_HAVE_ACCELERATE`（由外部定义） | macOS 上优先使用 vDSP 后端（外部链接 Accelerate） |
