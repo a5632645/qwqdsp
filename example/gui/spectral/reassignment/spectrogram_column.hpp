@@ -34,6 +34,8 @@ struct SpectrogramColumn {
         fft_in_.resize(fft_size_);
     }
 
+    void Reset() noexcept { in_count_ = 0; }
+
     template <typename FrameProcessor, typename PushFunc>
     void ProcessAudio(std::span<const float> audio, FrameProcessor&& proc, PushFunc&& push) noexcept {
         const float* src = audio.data();

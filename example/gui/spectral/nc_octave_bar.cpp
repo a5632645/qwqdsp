@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <format>
 #include <mutex>
@@ -17,7 +18,6 @@
 #include "gui_test.hpp"
 #include "reassignment/colormap_adapter.hpp"
 #include "reassignment/spectrogram_column.hpp"
-#include "reassignment/windowless_nc_frame.hpp"
 
 // ── 分析器参数 ──
 static constexpr int kSampleRate = 48000;
@@ -93,7 +93,206 @@ static const float g_freq_max = g_band_centers.back() * std::exp2(kHalfBand);
 
 using ColorMap = ColormapAdapter<qwqdsp_colormap::Magma>;
 
-static WindowlessNcFrame<ColorMap> g_analyzer;
+namespace {
+template <typename Colormap>
+struct OctaveNcFrame {
+    struct Bin {
+        float f_center{};
+        double f_left{};
+        double f_right{};
+        int N{};
+        int row{};
+
+        std::complex<double> Wl{}, WNr_l{};
+        std::complex<double> Wr{}, WNr_r{};
+        std::complex<double> acc_l{}, acc_r{};
+        float smoothed_gain{};
+        float alpha{};
+    };
+
+    void InitBands(int sampleRate, int hopSize, std::span<const float> centerFreqs, float dbFloor,
+                   float bandwidthScale = 1.0f) noexcept {
+        hopSize_ = hopSize;
+        outputHeight_ = static_cast<int>(centerFreqs.size());
+        dbFloor_ = dbFloor;
+
+        gainNorm_ = static_cast<float>(std::numbers::pi_v<double>);
+
+        const int maxWindowSamples = std::max(8, static_cast<int>(kMaxWindowS * sampleRate));
+
+        const int n_bins = outputHeight_;
+        const std::span<const float> centers = centerFreqs;
+        bins_ema_.clear();
+        bins_bypass_.clear();
+
+        int maxN = 8;
+
+        for (int y = 0; y < n_bins; ++y) {
+            Bin b{};
+            b.f_center = centers[y];
+            b.row = y;
+
+            float f_hi = centers[y];
+            float f_lo = centers[y];
+            if (y > 0)
+                f_hi = centers[y - 1];
+            if (y + 1 < n_bins)
+                f_lo = centers[y + 1];
+            float w_nc = std::abs(f_hi - f_lo) * bandwidthScale;
+            w_nc = std::max(w_nc, 1e-3f);
+
+            const float q = std::round(2.0f * b.f_center / w_nc);
+            const int natural_n = static_cast<int>(std::round(q * sampleRate / (2.0f * b.f_center)));
+            int n = std::clamp(natural_n, 8, maxWindowSamples);
+            const int floor_n = static_cast<int>(std::round(kDefaultMinPeriods * sampleRate / b.f_center));
+            n = std::min(natural_n, std::max(n, floor_n));
+            b.N = std::max(8, n);
+
+            b.f_left = static_cast<double>(b.f_center) - static_cast<double>(sampleRate) / (2.0 * b.N);
+            b.f_right = static_cast<double>(b.f_center) + static_cast<double>(sampleRate) / (2.0 * b.N);
+
+            b.Wl = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_left / sampleRate);
+            b.Wr = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_right / sampleRate);
+            b.WNr_l = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_left * b.N / sampleRate);
+            b.WNr_r = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_right * b.N / sampleRate);
+
+            if (b.N < hopSize_) {
+                b.alpha = 1.0f;
+                b.smoothed_gain = 0.0f;
+                bins_ema_.push_back(b);
+            }
+            else {
+                b.alpha = 1.0f;
+                b.smoothed_gain = 0.0f;
+                bins_bypass_.push_back(b);
+            }
+
+            maxN = std::max(maxN, b.N);
+        }
+
+        ring_.assign(maxN, 0.0);
+        ringSize_ = maxN;
+        n_ = 0;
+
+        ringSpan_ = maxN;
+        ringCols_ = std::max(2, static_cast<int>(std::ceil((ringSpan_ + 1.5) / hopSize_)) + 1);
+        head_ = 0;
+        colBuf_.assign(static_cast<size_t>(ringCols_) * static_cast<size_t>(outputHeight_), 0.0f);
+
+        column_.resize(outputHeight_);
+        column_db_.assign(static_cast<size_t>(outputHeight_), dbFloor_);
+    }
+
+    void Process(std::span<const float> raw_frame, std::span<const float>, std::span<const float>) noexcept {
+        const int new_sample_begin = (n_ == 0) ? 0 : std::max(0, static_cast<int>(raw_frame.size()) - hopSize_);
+        for (int k = new_sample_begin; k < static_cast<int>(raw_frame.size()); ++k) {
+            const double s = static_cast<double>(raw_frame[k]);
+
+            for (Bin& b : bins_ema_) {
+                double old = (n_ >= b.N) ? ring_[(n_ - b.N) % ringSize_] : 0.0;
+                b.acc_l = b.Wl * b.acc_l + s - old * b.WNr_l;
+                b.acc_r = b.Wr * b.acc_r + s - old * b.WNr_r;
+                double ncSum = -(b.acc_l.real() * b.acc_r.real() + b.acc_l.imag() * b.acc_r.imag());
+                float gain = (ncSum > 0.0) ? static_cast<float>(std::sqrt(ncSum + kEpsSample) / b.N) : 0.0f;
+                gain *= gainNorm_;
+                b.smoothed_gain += b.alpha * (gain - b.smoothed_gain);
+            }
+
+            for (Bin& b : bins_bypass_) {
+                double old = (n_ >= b.N) ? ring_[(n_ - b.N) % ringSize_] : 0.0;
+                b.acc_l = b.Wl * b.acc_l + s - old * b.WNr_l;
+                b.acc_r = b.Wr * b.acc_r + s - old * b.WNr_r;
+            }
+
+            ring_[n_ % ringSize_] = s;
+            ++n_;
+        }
+
+        constexpr float kEps = 1e-18f;
+
+        for (Bin& b : bins_ema_)
+            Splat(b.row, b.N, b.smoothed_gain);
+
+        for (Bin& b : bins_bypass_) {
+            double ncSum = -(b.acc_l.real() * b.acc_r.real() + b.acc_l.imag() * b.acc_r.imag());
+            float gain = (ncSum > 0.0) ? static_cast<float>(std::sqrt(ncSum + kEps) / b.N) : 0.0f;
+            gain *= gainNorm_;
+            Splat(b.row, b.N, gain);
+        }
+
+        EmitColumn();
+    }
+
+    std::span<const Color> GetColumn() const noexcept {
+        return {column_.data(), static_cast<size_t>(outputHeight_)};
+    }
+
+    std::span<const float> GetColumnDb() const noexcept {
+        return {column_db_.data(), column_db_.size()};
+    }
+
+private:
+    void Splat(int row, int n, float gain) noexcept {
+        if (!(gain > 0.0f))
+            return;
+        const float mean_delay = 0.5f * static_cast<float>(n - 1);
+        float col = (static_cast<float>(ringSpan_) + 1.0f - mean_delay) / static_cast<float>(hopSize_);
+        col = std::clamp(col, 1.0f, static_cast<float>(ringCols_ - 1));
+        int c_idx = static_cast<int>(col);
+        float c_frac = col - static_cast<float>(c_idx);
+        if (c_idx >= ringCols_ - 1) {
+            c_idx = ringCols_ - 1;
+            c_frac = 0.0f;
+        }
+        int slot0 = head_ + c_idx;
+        if (slot0 >= ringCols_)
+            slot0 -= ringCols_;
+        colBuf_[static_cast<size_t>(slot0) * static_cast<size_t>(outputHeight_) + static_cast<size_t>(row)] +=
+            gain * (1.0f - c_frac);
+        if (c_frac > 0.0f) {
+            int slot1 = slot0 + 1;
+            if (slot1 >= ringCols_)
+                slot1 = 0;
+            colBuf_[static_cast<size_t>(slot1) * static_cast<size_t>(outputHeight_) + static_cast<size_t>(row)] +=
+                gain * c_frac;
+        }
+    }
+
+    void EmitColumn() noexcept {
+        const size_t oldest = static_cast<size_t>(head_) * static_cast<size_t>(outputHeight_);
+        for (int y = 0; y < outputHeight_; ++y) {
+            const float gain = colBuf_[oldest + static_cast<size_t>(y)];
+            const float db = (gain > 0.0f) ? 20.0f * std::log10(gain) : dbFloor_;
+            column_db_[static_cast<size_t>(y)] = db;
+            int idx = static_cast<int>((std::clamp(db, dbFloor_, 0.0f) - dbFloor_) / (-dbFloor_) * 255.0f);
+            column_[y] = Colormap::kTable[std::clamp(idx, 0, 255)];
+        }
+        std::fill(colBuf_.begin() + static_cast<std::ptrdiff_t>(oldest),
+                  colBuf_.begin() + static_cast<std::ptrdiff_t>(oldest + static_cast<size_t>(outputHeight_)), 0.0f);
+        head_ = (head_ + 1 == ringCols_) ? 0 : head_ + 1;
+    }
+
+    static constexpr float kMaxWindowS = 0.075f;
+    static constexpr float kDefaultMinPeriods = 4.0f;
+    static constexpr double kEpsSample = 1e-18;
+
+    int hopSize_{}, outputHeight_{};
+    int ringSize_{};
+    std::int64_t n_{};
+    int ringSpan_{}, ringCols_{}, head_{};
+    float dbFloor_{};
+    float gainNorm_{};
+
+    std::vector<Bin> bins_ema_;
+    std::vector<Bin> bins_bypass_;
+    std::vector<double> ring_;
+    std::vector<float> colBuf_;
+    std::vector<Color> column_;
+    std::vector<float> column_db_;
+};
+}
+
+static OctaveNcFrame<ColorMap> g_analyzer;
 static SpectrogramColumn g_column;
 
 static std::mutex g_level_mutex;                            // 保护下面两行（音频线程写，GUI 读）
@@ -148,7 +347,7 @@ static void PushColumn(std::span<const Color> /*colors*/) noexcept {
 
 static void Dsp_Init() noexcept {
     g_column.Init(kBandCount, kSampleRate, kFftSize, kHopSize);
-    g_analyzer.InitBands(kSampleRate, kFftSize, kHopSize, g_band_centers, kDbFloor, 1.0f);
+    g_analyzer.InitBands(kSampleRate, kHopSize, g_band_centers, kDbFloor, 1.0f);
 
     const float column_dt = static_cast<float>(kHopSize) / static_cast<float>(kSampleRate);
     g_attack_coef = 1.0f - std::exp(-column_dt / (kAttackMs * 0.001f));

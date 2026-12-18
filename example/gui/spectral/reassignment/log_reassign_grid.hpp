@@ -98,9 +98,6 @@ struct LogReassignGrid {
     /// @brief 把一个 bin 加到网格, 时间位置直接给**环形子列坐标**
     /// @param col_pos 环形子列坐标 ∈ [0, subColumns]: 0 = 本次将发射的最旧子列,
     ///                subColumns-1 = 最新; 内部做时间双线性
-    ///
-    /// 无窗 NC 的每个 bin 窗长不同, 落点时刻 = 窗中心 + N·δ/(2π)(样本), 因此按
-    /// 绝对子列坐标落点更自然(见 ``windowless_nc_tf_frame.hpp``)。
     void AddAtColumn(float inst_freq_hz, float col_pos, float mag) noexcept {
         // 非有限值(如上游含 NaN 的样本把累加器污染成 NaN)会算出 INT_MIN 的行/列索引,
         // 直接越界写 col_buf_; 这里丢掉这种点, 避免整块显示崩掉。
@@ -137,10 +134,6 @@ struct LogReassignGrid {
     }
 
     /// @brief 把一个 bin 加到网格的**指定行**（不做频率→行映射），时间仍走环形子列双线性
-    ///
-    /// 给"不做重分配"的 bin 用（见 ``WindowlessNcReassignFrame`` 的重分配截止频率）：
-    /// 频率留在 bin 中心、时间留在窗中心，但仍然借用网格的时间子列，从而与重分配落点
-    /// 共用同一时间基准与环形指针。行内子格按 freq_hz 选，规则与 AddAtColumn 一致。
     ///
     /// @param row     目标行（调用者保证 0 ≤ row < outputHeight；本帧每行恰好一个 bin）
     /// @param freq_hz 该 bin 的中心频率(Hz)，只用于选该行的子格
@@ -181,7 +174,8 @@ struct LogReassignGrid {
      * 合成单位幅度、bin 中心的实正弦 (取 fftLen/8, 远离 DC/Nyquist 的负频镜像),
      * 该比值与 bin 位置无关。
      */
-    void SetWindow(std::span<const float> window, qwqdsp_spectral::RealFftAdv& fft) noexcept {
+    void SetWindow(std::span<const float> window, qwqdsp_spectral::RealFftAdv& fft,
+                   std::span<const float> nc_window = {}) noexcept {
         constexpr float two_pi = 2.0f * std::numbers::pi_v<float>;
         int const fft_size = static_cast<int>(window.size());
         int const cal_bin = fftLen_ / 8;
@@ -192,6 +186,23 @@ struct LogReassignGrid {
         }
         std::fill(cal_in_.begin() + fft_size, cal_in_.end(), 0.0f);
         fft.FFT(cal_in_, win_fft_);
+
+        if (!nc_window.empty()) {
+            std::vector<std::complex<float>> auxiliary(binSize_);
+            for (int i = 0; i < fft_size; ++i) {
+                cal_in_[i] = nc_window[i] * std::cos(w0 * static_cast<float>(i));
+            }
+            fft.FFT(cal_in_, auxiliary);
+            // Only the central one-bin NC lobe contributes to an aligned tone.
+            cal_ = 0.0f;
+            for (int k = 0; k < binSize_; ++k) {
+                if (2LL * std::abs(k - cal_bin) * fft_size < fftLen_) {
+                    cal_ += std::sqrt(std::max(0.0f, std::norm(win_fft_[k]) - std::norm(auxiliary[k])));
+                }
+            }
+            cal_ready_ = true;
+            return;
+        }
 
         float sum = 0.0f;
         float peak = 0.0f;

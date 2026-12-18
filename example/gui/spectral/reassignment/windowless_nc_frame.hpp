@@ -1,383 +1,341 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <numbers>
-#include <qwqdsp/misc/smoother.hpp>
 #include <span>
 #include <vector>
 
+#include <qwqdsp/spectral/real_fft_adv.hpp>
+
 #include "raylib.h"
 
-/**
- * @brief 论文滑动无窗 DFT 的 NC 方法谱帧
- *
- * 与 nc_reassignment_frame.hpp (线性 FFT bin 对) 不同：本方法以频率网格为基准，
- * 每个 NC bin 对应一行输出，bin 中心频率与输出行一一映射。默认网格是每像素一个
- * bin 的对数等距网格（Init）；也可用 InitBands 直接给出中心频率表（如 1/12 倍频程
- * 滤波器组）。每个 bin 采用独立窗长 N_k，并用递归滑动 DFT 逐样本演进，
- * 输出无需窗函数与相位校正。逐 bin 电平由 GetColumnDb() 给出（dB），
- * 颜色列 GetColumn() 是同一列的上色结果。
- *
- * 关键公式（论文 arXiv:2410.07982v3）：
- *   (1)  bin 中心频率:  f(n) = 440·2^((n-69)/12)
- *   (7)  窗长:          N_k = round(round(2·f_c/W_NC)·F_S/(2·f_c))
- *   (5)  左右分量频率:  f_left = f_c − F_S/(2N), f_right = f_c + F_S/(2N)
- *   (8)  NC 幅度:       max(0, −(Re_L·Re_R + Im_L·Im_R))，除以 N 归一化
- *
- * 递归滑动 DFT（相位锚定窗口起点，无相位校正）：
- *   X(n) = W·X(n−1) + x[n] − x[n−N]·W^N,   W = e^{−j·2π·f/F_S}
- *
- * 时间轴：每个 bin 的增益是**窗中心**时刻的量（窗中心 = 最新样本 − (N_k−1)/2），
- * 而窗长随频率变化（N_k ∝ 1/f，低频带 4 周期下限）——若把每帧算出的增益直接画在
- * 最新一列，低频就按 (N_k−1)/2 滞后出现（20 Hz 的 4 周期窗下限 → 100 ms，高频只有
- * 几个样本），即"delta 下低频比高频晚到、越低越晚"。故本帧与
- * ``WindowlessNcReassignFrame<..., kFreq>`` **同口径**做时间轴修正：增益按窗中心的
- * 绝对时刻落进环形子列（col = (ringSpan_ + 1 − (N_k−1)/2)/hop，时间双线性），
- * 每帧只发射最旧一列。整幅显示因此固定滞后 N_max 样本（= 重分配帧的滞后：
- * 4 周期下限下 200 ms），跨算法切换时同一事件落在同一列。
- *
- * @ref https://arxiv.org/html/2410.07982v3
- */
 template <typename Colormap>
-struct WindowlessNcFrame {
-    /**
-     * @brief 每个 NC bin 的硬件描述与滑动 DFT 状态
-     */
-    struct Bin {
-        float f_center{}; // 中心频率(Hz, 仅用于显示/映射)
-        double f_left{};  // 左分量参考频率(Hz)
-        double f_right{}; // 右分量参考频率(Hz)
-        int N{};          // 窗长(样本数)
-        int row{};        // 对应输出行 y(=bin 索引, 用于回填 binDb_)
-        // 旋转因子与累加器用 double：float 会随时间累积慢速漂移(见论文 IV-B 节)，
-        // double 使滑动 DFT 幅度有界无趋势，消除长期数值误差。
-        std::complex<double> Wl{}, WNr_l{};    // 左分量旋转因子 W 与 W^N
-        std::complex<double> Wr{}, WNr_r{};    // 右分量旋转因子 W 与 W^N
-        std::complex<double> acc_l{}, acc_r{}; // 左右分量滑动 DFT 累加器
-        float smoothed_gain{};                 // 一阶 IIR 平滑后的线性增益(非 dB)；EMA 在增益域线性作用
-        float alpha{};                         // 每样本 EMA 系数(抗混叠箱<1, 旁路箱=1)
+class WindowlessNcFrame {
+    static constexpr int kPadding = 4;
+    using Complex = std::complex<double>;
+    using Triplet = std::array<Complex, 3>;
+    static constexpr double kPi = std::numbers::pi;
+    static constexpr double kMaxSeconds = 0.075;
+    // Integral of sqrt(1-4u^2) sinc(u)/(1-u^2) over the central NC lobe.
+    static constexpr double kLobeArea = 0.754740969612672;
+
+    struct State {
+        Triplet x{}, moment{};
+        double previous_if{};
+        bool valid{};
     };
 
-    /**
-     * @brief 初始化 bin 布局与输出行映射
-     *
-     * @param sampleRate     采样率(Hz)
-     * @param fftSize        帧大小(由上层 SpectrogramColumn 提供，本方法只用作数据源)
-     * @param hopSize        帧间步进(样本数)；仅第二个及之后的 Process 调用会新增 hopSize 个样本
-     * @param zeroPad        零填充因子（与现有 NC 帧接口一致；本方法无零填充，保留占位）
-     * @param outputHeight   输出行数（= 画布高度）
-     * @param freqMin        最低显示频率(Hz)
-     * @param freqMax        最高显示频率(Hz)
-     * @param dbFloor        幅度下限(dB)
-     * @param bandwidthScale NC bin 带宽缩放系数(默认 1.0)。
-     *                       带宽 = 相邻像素频率差 × 此系数：
-     *                       > 1 带宽更宽 → 窗长 N 更短 → 频率分辨率更低、时间响应更快；
-     *                       < 1 带宽更窄 → 窗长 N 更长 → 频率分辨率更高、时间响应更慢。
-     *
-     * 说明：不施加统一平滑。滑动 DFT 的窗长 N 本身已是 FIR 时间平滑(分辨率 ≈ N/F_S)，
-     * 图像输出采样间隔为 hop/F_S。只有当 N < hop 时箱的时间分辨率才低于图像采样率，
-     * 才可能产生时间混叠。因此逐箱自适应：tau_k = max(N_k, hopSize)，使得每个箱的
-     * 有效时间分辨率 ≥ 图像采样间隔；N ≥ hop 的箱 tau=N_k，几乎不叠加额外平滑。
-     */
-    void Init(int sampleRate, int fftSize, int hopSize, int zeroPad, int outputHeight, float freqMin, float freqMax,
-              float dbFloor, float bandwidthScale = 1.0f) noexcept {
-        const float log_min = std::log10(freqMin);
-        const float log_max = std::log10(freqMax);
-        const float log_step = (log_max - log_min) / static_cast<float>(outputHeight);
-        std::vector<float> centers(static_cast<size_t>(outputHeight));
-        for (int y = 0; y < outputHeight; ++y)
-            centers[static_cast<size_t>(y)] = std::pow(10.0f, log_max - (y + 0.5f) * log_step);
-        InitBands(sampleRate, fftSize, hopSize, centers, dbFloor, bandwidthScale);
-        zeroPad_ = zeroPad; // 占位，无零填充
-    }
+    struct Bin {
+        int n{}, stride{};
+        double center{}, gain{}, density{}, blend{};
+        bool track{};
+        Triplet rotation{};
+        Complex tail{};
+        State state{};
 
-    /**
-     * @brief 以显式 bin 中心频率初始化（用于 1/12 倍频程等自定义网格）
-     *
-     * 与 Init 的唯一区别是中心频率的来源：第 y 个 bin 对应 centerFreqs[y]，
-     * 升序（低频在 y=0）或降序（高频在 y=0）都可以；带宽仍取相邻中心频率之差。
-     *
-     * @param centerFreqs bin 中心频率(Hz)，按输出行顺序排列，不能为空
-     */
-    void InitBands(int sampleRate, int fftSize, int hopSize, std::span<const float> centerFreqs, float dbFloor,
-                   float bandwidthScale = 1.0f) noexcept {
-        sampleRate_ = sampleRate;
-        fftSize_ = fftSize;
-        hopSize_ = hopSize;
-        zeroPad_ = 1;
-        outputHeight_ = static_cast<int>(centerFreqs.size());
-        dbFloor_ = dbFloor;
-        center_freqs_.assign(centerFreqs.begin(), centerFreqs.end());
+        static Complex Hann(const Triplet& x) noexcept {
+            return 2.0 * x[1] - x[0] - x[2];
+        }
 
-        // 幅度归一化：NC 前向公式 gain = sqrt(ncSum)/N 对幅度 A 的纯音，
-        // 稳态增益 ≈ A/π（推导：ncSum ≈ (A/2)²·cos(π/N)·N²/2，gain ≈ A/π）。
-        // 乘 π 让纯音峰值回到 ≈ 0 dB（与其他算法刻度一致），避免整体偏低 ~10 dB。
-        gainNorm_ = static_cast<float>(std::numbers::pi_v<double>);
+        double Magnitude() const noexcept {
+            const double power = std::norm(Hann(state.x)) - gain * gain * std::norm(state.x[0] - state.x[2]);
+            return std::sqrt(std::max(0.0, power)) / n;
+        }
 
-        // 低音窗长上限(论文 IV-A 节)
-        const int maxWindowSamples = std::max(8, static_cast<int>(kMaxWindowS * sampleRate));
+        template <bool Track>
+        void Advance(double sample, double outgoing) noexcept {
+            const Complex drop = tail * outgoing;
+            for (int j = 0; j < 3; ++j) {
+                auto& x = state.x[j];
+                if constexpr (Track) {
+                    // Each retained sample ages by one before the outgoing term is removed.
+                    auto& m = state.moment[j];
+                    m = rotation[j] * (m + x) - static_cast<double>(n) * drop;
+                }
+                x = rotation[j] * x + (sample - drop);
+            }
+        }
+    };
 
-        // ── 频率网格由调用方给出：每个 bin 对应一个中心频率，bin 数与输出行数一致 ──
-        const int n_bins = outputHeight_;
-        const std::span<const float> centers = center_freqs_;
-        bins_ema_.clear();
-        bins_bypass_.clear();
-        // 所有 bin 的窗长范围：上限同时是整幅画面的滞后(环回缓冲长度)
-        int maxN = 8;
-        int minN = maxWindowSamples;
+    struct Cell {
+        double plain{}, tf{};
+    };
 
-        for (int y = 0; y < n_bins; ++y) {
-            Bin b{};
-            b.f_center = centers[y];
-            b.row = y;
+public:
+    void Init(int sample_rate, int hop, int height, double low, double high, double floor_db,
+              double bandwidth_scale, double min_periods) {
+        rate_ = sample_rate;
+        hop_ = hop;
+        height_ = height;
+        high_ = high;
+        floor_db_ = floor_db;
+        step_ = std::log(high / low) / height;
+        const double q = 0.5 * std::round(1.0 / (bandwidth_scale * std::sinh(step_)));
+        fade_start_ = q / kMaxSeconds;
+        fade_end_ = q * rate_ / (4.0 * hop);
+        InitHighBand(q);
+        min_n_ = fft_rows_ ? fft_window_ : sample_rate;
+        max_n_ = fft_rows_ ? fft_window_ : 0;
+        bins_.assign(height, {});
+        for (int y = fft_rows_; y < height; ++y) {
+            auto& b = bins_[y];
+            b.center = high * std::exp(-(y + 0.5) * step_);
+            double cycles = q;
+            if (y == 0 || y == height - 1) {
+                const double neighbor = std::expm1(y == 0 ? -step_ : step_);
+                cycles = 0.5 * std::round(2.0 / (bandwidth_scale * std::abs(neighbor)));
+            }
+            const double period = rate_ / b.center;
+            const double cap = std::max(kMaxSeconds * rate_, min_periods * period);
+            b.n = std::max(8, static_cast<int>(std::round(std::min(cycles * period, cap))));
+            min_n_ = std::min(min_n_, b.n);
+            max_n_ = std::max(max_n_, b.n);
+            b.stride = hop;
+            while (4 * b.stride > b.n && b.stride % 2 == 0)
+                b.stride /= 2;
 
-            // 带宽 = 相邻两 bin 中心频率之差 × 缩放系数 (论文: W_NC = f(i+1) - f(i-1))
-            // 取两侧邻居，边界用单侧邻居；顺序（升序/降序）不影响，绝对值保证正带宽。
-            float f_hi = centers[y]; // 一侧邻居
-            float f_lo = centers[y]; // 另一侧邻居
-            if (y > 0)
-                f_hi = centers[y - 1];
-            if (y + 1 < n_bins)
-                f_lo = centers[y + 1];
-            float w_nc = std::abs(f_hi - f_lo) * bandwidthScale;
-            w_nc = std::max(w_nc, 1e-3f);
-
-            // (7) 窗长；clamp 到 [8, maxWindowSamples]
-            // float q = std::round(2.0f * b.f_center / w_nc);
-            // float n_float = std::round(q * sampleRate / (2.0f * b.f_center));
-            // b.N = static_cast<int>(n_float);
-            // b.N = std::max(8, std::min(b.N, maxWindowSamples));
-            const float q = std::round(2.0f * b.f_center / w_nc);
-            const int natural_n = static_cast<int>(std::round(q * sampleRate / (2.0f * b.f_center)));
-            int n = std::clamp(natural_n, 8, maxWindowSamples);
-            const int floor_n = static_cast<int>(std::round(kDefaultMinPeriods * sampleRate / b.f_center));
-            n = std::min(natural_n, std::max(n, floor_n));
-            b.N = std::max(8, n);
-
-            // (5) 左右分量频率(用 double 保证旋转因子精度)
-            b.f_left = static_cast<double>(b.f_center) - static_cast<double>(sampleRate) / (2.0 * b.N);
-            b.f_right = static_cast<double>(b.f_center) + static_cast<double>(sampleRate) / (2.0 * b.N);
-
-            // 旋转因子
-            b.Wl = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_left / sampleRate);
-            b.Wr = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_right / sampleRate);
-            b.WNr_l = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_left * b.N / sampleRate);
-            b.WNr_r = std::polar(1.0, -2.0 * std::numbers::pi_v<double> * b.f_right * b.N / sampleRate);
-
-            // 抗混叠 IIR(先带限再采样)：仅对窗长比图像采样间隔短的箱(N < hop)生效。
-            // 滤波必须在滑动 DFT 逐样本计算内进行——每 hop 采样一次后再滤波，
-            // 采样点已被混叠污染，无法挽回。故 EMA 移到逐样本层：
-            //   N >= hop 箱自身窗长已是足够 FIR 带限(分辨率≈N/Fs)，旁路(alpha=1，不做EMA)；
-            //   N <  hop 箱时间常数 tau = hop(=图像采样间隔)，每样本系数 = 1-e^(-1/hop)，
-            //            在逐样本层低通，保证采样前已带限，消除混叠。
-            // 按此分桶存储：bins_ema_(需每样本EMA) 与 bins_bypass_(旁路)，使样本循环
-            // 无需 if 分支判断(分离位置在初始化即确定)。
-            if (b.N < hopSize_) {
-                // b.alpha = 1.0f - std::exp(-1.0f / static_cast<float>(hopSize_));  // 样本级, tau=hop
-                // b.alpha = 1.0f - qwqdsp_misc::ExpSmoother::ComputeSmoothFactor2(hopSize_, 4);  // 样本级, tau=hop
-                b.alpha = 1.0f;
-                b.smoothed_gain = 0.0f;
-                bins_ema_.push_back(b);
+            const double angle = kPi / b.n;
+            b.gain = std::tan(angle) / std::tan(0.5 * angle);
+            b.density = std::min(1.0, step_ * b.n / (period * kLobeArea));
+            if (fade_start_ < fade_end_) {
+                const double u = std::log(b.center / fade_start_) / std::log(fade_end_ / fade_start_);
+                b.blend = 0.5 + 0.5 * std::cos(kPi * std::clamp(u, 0.0, 1.0));
             }
             else {
-                b.alpha = 1.0f; // 旁路
-                b.smoothed_gain = 0.0f;
-                bins_bypass_.push_back(b);
+                const double spread = std::max(0.21549 * period / (b.n * step_), 0.06382 * b.n / hop);
+                const double u = std::clamp(2 * spread - 1, 0.0, 1.0);
+                b.blend = u * u * (3 - 2 * u);
             }
-
-            maxN = std::max(maxN, b.N);
-            minN = std::min(minN, b.N);
+            // Include neighboring sources whose reassigned peaks can cross the fade boundary.
+            b.track = b.blend > 0 || b.center - rate_ / b.n < fade_end_;
+            for (int j = 0; j < 3; ++j)
+                b.rotation[j] = std::polar(1.0, -2 * kPi / period - 2 * angle * (j - 1));
+            b.tail = std::polar(1.0, -2 * kPi * b.n / period);
         }
-        min_n_ = minN;
-        max_n_ = maxN;
-
-        // ── 共享样本环回缓冲（长度 = 最长窗长）──
-        ring_.assign(maxN, 0.0);
-        ringSize_ = maxN;
-        n_ = 0;
-
-        // ── 时间轴子列环：与 WindowlessNcReassignFrame 同尺寸同落点口径 ──
-        // 落点子列坐标 = (N_max + 1 − ⟨m⟩)/hop，⟨m⟩ = (N−1)/2 ∈ [3.5, (N_max−1)/2]
-        // （N ≥ 8），故坐标 ∈ [(N_max/2 + 1.5)/hop, (N_max − 2.5)/hop]，恒落在
-        // [1, ringCols_) 内、不会写进本帧要发射的最旧列。
-        ringSpan_ = maxN;
-        ringCols_ = std::max(2, static_cast<int>(std::ceil((ringSpan_ + 1.5) / hopSize_)) + 1);
-        head_ = 0;
-        colBuf_.assign(static_cast<size_t>(ringCols_) * static_cast<size_t>(outputHeight_), 0.0f);
-
-        column_.resize(outputHeight_);
-        column_db_.assign(static_cast<size_t>(outputHeight_), dbFloor_);
+        delay_ = (max_n_ + hop - 1) / hop;
+        columns_ = delay_ + 2;
+        cells_.resize(columns_ * height);
+        history_.resize(max_n_ + hop);
+        pending_.resize(hop);
+        column_.resize(height);
+        Reset();
     }
 
-    /**
-     * @brief 处理一帧，用递归滑动 DFT 演进所有 bin，输出一列
-     *
-     * window 与 windowed_frame 传入但被忽略（无窗法）。
-     * SpectrogramColumn 提供重叠帧：第一次调用整帧都是新样本；之后每次调用只有
-     * 末尾 hopSize_ 个样本是新增的（前面的 overlap 与上一帧重复），故只进给滑动 DFT。
-     *
-     * 输出的这一列代表「最新样本 − N_max 样本」的绝对时刻（整幅显示的固定滞后，见类注释
-     * 的时间轴段），每个 bin 的值取自它自己窗中心落在该时刻的那次估计。
-     */
-    void Process(std::span<const float> raw_frame, std::span<const float> /*window*/,
-                 std::span<const float> /*windowed_frame*/) noexcept {
-        // 只有 hopSize_ 个新样本会进入滑动 DFT
-        const int new_sample_begin = (n_ == 0) ? 0 : std::max(0, static_cast<int>(raw_frame.size()) - hopSize_);
-        for (int k = new_sample_begin; k < static_cast<int>(raw_frame.size()); ++k) {
-            const double s = static_cast<double>(raw_frame[k]); // 提升为 double 参与累加
+    void Reset() noexcept {
+        for (auto& b : bins_)
+            b.state = {};
+        std::fill(history_.begin(), history_.end(), 0.0);
+        std::fill(cells_.begin(), cells_.end(), Cell{});
+        filled_ = head_ = refresh_ = pending_count_ = 0;
+    }
 
-            // ── 抗混叠箱(N < hop)：更新滑动 DFT 累加器 + 每样本 EMA(先带限再采样) ──
-            for (Bin& b : bins_ema_) {
-                double old = (n_ >= b.N) ? ring_[(n_ - b.N) % ringSize_] : 0.0;
-                b.acc_l = b.Wl * b.acc_l + s - old * b.WNr_l;
-                b.acc_r = b.Wr * b.acc_r + s - old * b.WNr_r;
-                double ncSum = -(b.acc_l.real() * b.acc_r.real() + b.acc_l.imag() * b.acc_r.imag());
-                float gain = (ncSum > 0.0) ? static_cast<float>(std::sqrt(ncSum + kEpsSample) / b.N) : 0.0f;
-                gain *= gainNorm_;                                     // 幅度归一化(乘 π)，使纯音峰值回到 ≈0 dB
-                b.smoothed_gain += b.alpha * (gain - b.smoothed_gain); // 每样本 EMA
+    void SetReassignment(bool enabled) noexcept { tf_ = enabled; }
+    double FadeStart() const noexcept { return fade_start_; }
+    double FadeEnd() const noexcept { return fade_end_; }
+    double Crossover() const noexcept { return crossover_; }
+    int FftSize() const noexcept { return fft_window_ * kPadding; }
+    int FftStride() const noexcept { return fft_stride_; }
+    int MinWindowSamples() const noexcept { return min_n_; }
+    int MaxWindowSamples() const noexcept { return max_n_; }
+    std::span<const Color> GetColumn() const noexcept { return column_; }
+
+    template <typename Push>
+    void ProcessAudio(std::span<const float> audio, Push&& push) noexcept {
+        while (!audio.empty()) {
+            const auto count = std::min(audio.size(), pending_.size() - pending_count_);
+            std::copy_n(audio.begin(), count, pending_.begin() + pending_count_);
+            pending_count_ += count;
+            audio = audio.subspan(count);
+            if (pending_count_ == pending_.size()) {
+                ProcessHop();
+                push(GetColumn());
+                pending_count_ = 0;
             }
-            // ── 旁路箱(N >= hop)：窗长自身已带限，只更新滑动 DFT 累加器 ──
-            for (Bin& b : bins_bypass_) {
-                double old = (n_ >= b.N) ? ring_[(n_ - b.N) % ringSize_] : 0.0;
-                b.acc_l = b.Wl * b.acc_l + s - old * b.WNr_l;
-                b.acc_r = b.Wr * b.acc_r + s - old * b.WNr_r;
-            }
-
-            ring_[n_ % ringSize_] = s;
-            ++n_;
         }
-
-        // ── 逐 bin 增益按**窗中心绝对时刻**落进环形子列（见 Splat） ──
-        constexpr float kEps = 1e-18f;
-        // 抗混叠箱: 取每样本 EMA 平滑后的增益
-        for (Bin& b : bins_ema_)
-            Splat(b.row, b.N, b.smoothed_gain);
-        // 旁路箱: 输出瞬时增益
-        for (Bin& b : bins_bypass_) {
-            double ncSum = -(b.acc_l.real() * b.acc_r.real() + b.acc_l.imag() * b.acc_r.imag());
-            float gain = (ncSum > 0.0) ? static_cast<float>(std::sqrt(ncSum + kEps) / b.N) : 0.0f;
-            gain *= gainNorm_; // 幅度归一化(乘 π)，使纯音峰值回到 ≈0 dB
-            Splat(b.row, b.N, gain);
-        }
-
-        // ── 发射最旧子列（每行一个 bin，一一映射 → 直接上色） ──
-        EmitColumn();
     }
 
-    std::span<const Color> GetColumn() const noexcept {
-        return {column_.data(), static_cast<size_t>(outputHeight_)};
-    }
-
-    /**
-     * @brief 最近一次发射列的逐 bin 电平(dB，未夹取)
-     *
-     * 与 GetColumn 同一时刻、同一列；柱状显示直接取这里，避免从颜色反查 dB。
-     * 无信号行给 dbFloor_。
-     */
-    std::span<const float> GetColumnDb() const noexcept {
-        return {column_db_.data(), column_db_.size()};
-    }
-
-    /// @brief 各 bin 的中心频率(Hz)，顺序与输出行一致
-    std::span<const float> CenterFreqs() const noexcept {
-        return {center_freqs_.data(), center_freqs_.size()};
-    }
-
-    int ColumnHeight() const noexcept {
-        return outputHeight_;
-    }
-
-    /**
-     * @brief 各 NC bin 实际使用的窗长下限(样本)
-     *
-     * Init 后有效。与 MaxWindowSamples 一起给出窗长范围(纯理论窗长经
-     * kMaxWindowS 时间上限夹取之后的结果)。
-     */
-    int MinWindowSamples() const noexcept {
-        return min_n_;
-    }
-
-    /// @brief 各 NC bin 实际使用的窗长上限(样本)，同时也是整幅画面的滞后
-    int MaxWindowSamples() const noexcept {
-        return max_n_;
-    }
 private:
-    /**
-     * @brief 把一个 bin 的增益按**窗中心绝对时刻**双线性落进环形子列
-     *
-     * 落点 col = (ringSpan_ + 1 − (N−1)/2)/hop：0 = 本次要发射的最旧子列，与
-     * ``WindowlessNcReassignFrame`` 的 kFreq 变体完全同口径（同样的窗长几何、同样的
-     * 子列数、同样的落点公式），所以两帧对同一输入的时间轴逐列一致。
-     * 窗中心 = 最新样本 − (N−1)/2 样本 → 各 bin 的增益都落在它实际代表的时刻上，
-     * 低频不再按 (N−1)/2 滞后出现。
-     *
-     * 相邻两次 Process 对同一 bin 落进同一对子列（col 只由 N 决定、head_ 每帧前进 1），
-     * 权重和为 1 → 发射时得到的正是线性插值后的增益，刻度与修正前一致。
-     *
-     * @param row   输出行（= bin 序号）
-     * @param n     该 bin 的窗长(样本)
-     * @param gain  线性幅度（已含 π 归一化）；≤0 或非有限值不落点
-     */
-    void Splat(int row, int n, float gain) noexcept {
-        if (!(gain > 0.0f)) // 0 / 负数 / NaN 都不落点
+    void InitHighBand(double q) {
+        fft_window_ = 2 * hop_;
+        fft_stride_ = fft_window_ / 8;
+        const int size = FftSize();
+        const double split = q * rate_ / fft_window_;
+        fft_edges_.clear();
+        fft_rows_ = 0;
+        crossover_ = high_;
+        if (fft_stride_ == 0 || !std::has_single_bit(static_cast<unsigned>(size)) || high_ > rate_ / 2)
             return;
-        const float mean_delay = 0.5f * static_cast<float>(n - 1);
-        float col = (static_cast<float>(ringSpan_) + 1.0f - mean_delay) / static_cast<float>(hopSize_);
-        col = std::clamp(col, 1.0f, static_cast<float>(ringCols_ - 1)); // 夹取只在退化环长(N_max ≲ hop)下生效
-        int c_idx = static_cast<int>(col);
-        float c_frac = col - static_cast<float>(c_idx);
-        if (c_idx >= ringCols_ - 1) {
-            c_idx = ringCols_ - 1;
-            c_frac = 0.0f;
+
+        // Descending row edges partition the FFT centers into disjoint half-open ranges.
+        fft_edges_.push_back(static_cast<int>(std::ceil(high_ * size / rate_)));
+        for (int y = 0; y < height_; ++y) {
+            const double center = high_ * std::exp(-(y + 0.5) * step_);
+            const double lower = high_ * std::exp(-(y + 1) * step_);
+            const int first = static_cast<int>(std::ceil(lower * size / rate_));
+            if (center < split || first < kPadding || first >= fft_edges_.back())
+                break;
+            fft_edges_.push_back(first);
+            crossover_ = lower;
+            ++fft_rows_;
         }
-        int slot0 = head_ + c_idx;
-        if (slot0 >= ringCols_)
-            slot0 -= ringCols_;
-        colBuf_[static_cast<size_t>(slot0) * static_cast<size_t>(outputHeight_) + static_cast<size_t>(row)] +=
-            gain * (1.0f - c_frac);
-        if (c_frac > 0.0f) {
-            int slot1 = slot0 + 1;
-            if (slot1 >= ringCols_)
-                slot1 = 0;
-            colBuf_[static_cast<size_t>(slot1) * static_cast<size_t>(outputHeight_) + static_cast<size_t>(row)] +=
-                gain * c_frac;
+        if (fft_rows_ == 0)
+            return;
+
+        fft_.Init(size);
+        fft_input_.assign(size, 0.0f);
+        spectrum_.resize(size / 2 + 1);
+        const double g = std::tan(kPi / fft_window_) / std::tan(0.5 * kPi / fft_window_);
+        fft_gain_sq_ = static_cast<float>(g * g);
+    }
+
+    void ProcessHop() noexcept {
+        std::move(history_.begin() + hop_, history_.end(), history_.begin());
+        // Stagger exact resets to bound roundoff in the integrated first moments.
+        if (fft_rows_ < height_) {
+            Refresh(bins_[fft_rows_ + refresh_]);
+            refresh_ = (refresh_ + 1) % (height_ - fft_rows_);
+        }
+        std::copy(pending_.begin(), pending_.end(), history_.begin() + max_n_);
+        filled_ = std::min(max_n_ + hop_, filled_ + hop_);
+        if (fft_rows_ > 0)
+            ProcessHighBand();
+        for (int y = fft_rows_; y < height_; ++y) {
+            auto& b = bins_[y];
+            const auto* samples = history_.data() + max_n_;
+            Complex previous{};
+            for (int i = 0; i < hop_; ++i) {
+                if (b.track) {
+                    if (i == hop_ - 1)
+                        previous = Bin::Hann(b.state.x);
+                    b.template Advance<true>(samples[i], samples[i - b.n]);
+                }
+                else {
+                    b.template Advance<false>(samples[i], samples[i - b.n]);
+                }
+                if (b.stride < hop_ && (i + 1) % b.stride == 0 && filled_ - hop_ + i + 1 >= b.n) {
+                    const double col = delay_ - (hop_ - 1 - i + 0.5 * b.n) / hop_;
+                    auto& peak = At(y, static_cast<int>(std::round(col))).plain;
+                    peak = std::max(peak, b.Magnitude());
+                }
+            }
+            if (filled_ < b.n)
+                continue;
+            const double col = delay_ - 0.5 * b.n / hop_;
+            const double mag = b.Magnitude();
+            if (b.stride == hop_)
+                Add(y, col, mag, false);
+            if (b.track)
+                Reassign(b, previous, col, mag);
+        }
+        for (int y = 0; y < height_; ++y) {
+            auto& cell = At(y, 0);
+            const double gain = tf_ ? std::lerp(cell.plain, cell.tf, bins_[y].blend) : cell.plain;
+            const double db = 20 * std::log10(std::max(1e-15, gain));
+            const double level = std::clamp(1 - db / floor_db_, 0.0, 1.0);
+            column_[y] = Colormap::kTable[static_cast<int>(255 * level)];
+            cell = {};
+        }
+        head_ = (head_ + 1) % columns_;
+    }
+
+    void ProcessHighBand() noexcept {
+        const int nyquist = FftSize() / 2;
+        for (int age = hop_ - fft_stride_; age >= 0; age -= fft_stride_) {
+            if (filled_ < fft_window_ + age)
+                continue;
+            // Index by sample age to share the sliding bank's exact N/2 delay.
+            const auto end = history_.end() - age;
+            std::reverse_copy(end - fft_window_, end, fft_input_.begin());
+            fft_.FFT(fft_input_, spectrum_);
+            const int col = static_cast<int>(std::round(delay_ - (age + 0.5 * fft_window_) / hop_));
+            for (int y = 0; y < fft_rows_; ++y) {
+                float peak = 0;
+                for (int k = fft_edges_[y + 1]; k < fft_edges_[y]; ++k) {
+                    const auto left = spectrum_[k - kPadding];
+                    const int right_bin = k + kPadding;
+                    const auto right = right_bin <= nyquist ? spectrum_[right_bin]
+                                                            : std::conj(spectrum_[2 * nyquist - right_bin]);
+                    const auto h = 2.0f * spectrum_[k] - left - right;
+                    peak = std::max(peak, std::norm(h) - fft_gain_sq_ * std::norm(left - right));
+                }
+                auto& value = At(y, col).plain;
+                value = std::max(value, std::sqrt(static_cast<double>(peak)) / fft_window_);
+            }
         }
     }
 
-    /// @brief 归约最旧子列（线性幅度 → dB → 上色），然后子列指针前进
-    void EmitColumn() noexcept {
-        const size_t oldest = static_cast<size_t>(head_) * static_cast<size_t>(outputHeight_);
-        for (int y = 0; y < outputHeight_; ++y) {
-            const float gain = colBuf_[oldest + static_cast<size_t>(y)];
-            const float db = (gain > 0.0f) ? 20.0f * std::log10(gain) : dbFloor_;
-            column_db_[static_cast<size_t>(y)] = db;
-            int idx = static_cast<int>((std::clamp(db, dbFloor_, 0.0f) - dbFloor_) / (-dbFloor_) * 255.0f);
-            column_[y] = Colormap::kTable[std::clamp(idx, 0, 255)];
+    void Refresh(Bin& b) noexcept {
+        b.state.x = {};
+        b.state.moment = {};
+        for (int i = max_n_ - std::min(b.n, filled_); i < max_n_; ++i) {
+            if (b.track)
+                b.template Advance<true>(history_[i], 0);
+            else
+                b.template Advance<false>(history_[i], 0);
         }
-        std::fill(colBuf_.begin() + static_cast<std::ptrdiff_t>(oldest),
-                  colBuf_.begin() + static_cast<std::ptrdiff_t>(oldest + static_cast<size_t>(outputHeight_)), 0.0f);
-        head_ = (head_ + 1 == ringCols_) ? 0 : head_ + 1;
     }
 
-    static constexpr float kMaxWindowS = 0.075f;      // 低音窗长上限(秒)
-    static constexpr float kDefaultMinPeriods = 4.0f; // 窗长下限(周期数，与重分配帧同口径)
-    static constexpr double kEpsSample = 1e-18;       // 样本级 NC 增益计算保护(平方根内非负)
+    Cell& At(int row, int column) noexcept {
+        return cells_[((head_ + column) % columns_) * height_ + row];
+    }
 
-    int sampleRate_{}, fftSize_{}, hopSize_{}, zeroPad_{}, outputHeight_{};
-    int ringSize_{};
-    int min_n_{}, max_n_{};                // 所有 bin 的窗长下限/上限(样本)
-    int n_{};                              // 已处理的样本计数
-    int ringSpan_{}, ringCols_{}, head_{}; // 时间轴子列环：跨窗样本数 / 子列数 / 发射指针
-    float dbFloor_{};
-    float gainNorm_{}; // 幅度归一化系数(乘 π，使纯音峰值 ≈0 dB)
+    void Add(int row, double col, double gain, bool tf) noexcept {
+        if (row < 0 || row >= height_ || !(col >= 0 && col < columns_ - 1))
+            return;
+        const int left = static_cast<int>(col);
+        const double fraction = col - left;
+        auto& a = At(row, left);
+        auto& b = At(row, left + 1);
+        (tf ? a.tf : a.plain) += gain * (1 - fraction);
+        (tf ? b.tf : b.plain) += gain * fraction;
+    }
 
-    std::vector<float> center_freqs_; // bin 中心频率(Hz)，顺序与输出行一致
-    std::vector<Bin> bins_ema_;       // N<hop 箱：每样本 EMA 抗混叠
-    std::vector<Bin> bins_bypass_;    // N>=hop 箱：旁路(窗长自身带限)
-    std::vector<double> ring_;        // 共享样本环回缓冲(double)
-    std::vector<float> colBuf_;       // [ringCols_ · outputHeight_] 子列环形缓冲(线性幅度)
-    std::vector<Color> column_;       // 最近发射列(颜色)
-    std::vector<float> column_db_;    // 最近发射列(dB)
+    void Reassign(Bin& b, Complex previous, double col, double mag) noexcept {
+        const auto h = Bin::Hann(b.state.x);
+        const double threshold = 1e-12 * b.n * b.n;
+        if (!(std::norm(h) > threshold && std::norm(previous) > threshold)) {
+            b.state.valid = false;
+            return;
+        }
+        const double freq = -rate_ * std::arg(h * std::conj(previous)) / (2 * kPi);
+        const double slope = b.state.valid ? (freq - b.state.previous_if) / hop_ : 0;
+        b.state.previous_if = freq;
+        b.state.valid = true;
+        if (mag <= 0)
+            return;
+        // The sliding sums index samples by age, so positive offsets reduce the delay.
+        const double offset = 0.5 * b.n - (Bin::Hann(b.state.moment) / h).real();
+        const double target = freq + slope * offset;
+        if (!(std::abs(offset) <= 0.5 * b.n && target > 0))
+            return;
+        const double row = std::log(high_ / target) / step_ - 0.5;
+        if (!(row > -1 && row < height_))
+            return;
+        const int top = static_cast<int>(std::floor(row));
+        const double fraction = row - top;
+        col += offset / hop_;
+        Add(top, col, mag * b.density * (1 - fraction), true);
+        Add(top + 1, col, mag * b.density * fraction, true);
+    }
+
+    double rate_{}, high_{}, step_{}, floor_db_{}, fade_start_{}, fade_end_{};
+    int hop_{}, height_{}, min_n_{}, max_n_{}, filled_{}, head_{}, refresh_{}, delay_{}, columns_{};
+    int fft_window_{}, fft_stride_{}, fft_rows_{};
+    double crossover_{};
+    float fft_gain_sq_{};
+    qwqdsp_spectral::RealFftAdv fft_;
+    std::vector<int> fft_edges_;
+    std::vector<float> fft_input_;
+    std::vector<std::complex<float>> spectrum_;
+    bool tf_{};
+    size_t pending_count_{};
+    std::vector<float> pending_;
+    std::vector<Bin> bins_;
+    std::vector<double> history_;
+    std::vector<Cell> cells_;
+    std::vector<Color> column_;
 };

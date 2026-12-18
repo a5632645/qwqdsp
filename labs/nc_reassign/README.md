@@ -4,6 +4,8 @@
 Latency for Real-Time Music Analysis》, arXiv:2410.07982v3 的邻域频谱分量合成法）
 谱图上的**重分配**（reassignment），只做离线数值实验，语言 Python。
 
+延伸研究见[周期 Hann 窗的负内积谱估计与变窗长时频重分配](../nc_hann/README.md)，涵盖双窗构造、静态窗型对照、低频镜像及高频恒带宽分析。
+
 三个目标（与 C++ GUI 侧三个标准帧一一对应）：
 
 | 变体 | 频率轴 | 时间轴 | 对应的 C++ 标准帧 |

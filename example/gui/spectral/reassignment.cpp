@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -16,8 +17,8 @@
 #include "reassignment/spectrogram_frame.hpp"
 #include "reassignment/tf_derivative_reassignment_frame.hpp"
 #include "reassignment/nc_reassignment_frame.hpp"
+#include "reassignment/nc_tf_reassignment_frame.hpp"
 #include "reassignment/windowless_nc_frame.hpp"
-#include "reassignment/windowless_nc_reassign_frame.hpp"
 #include "reassignment/tf_reassignment_frame.hpp"
 #include "reassignment/time_reassignment_frame.hpp"
 #include <qwqdsp/colormap/colormap.hpp>
@@ -34,18 +35,12 @@ static constexpr int kZeroPadSimple = 2;
 static constexpr int kZeroPadFull = 1;
 // ── NC 方法 ──
 static constexpr int kNcZeroPad = 2;
+// Half-bin offsets are zeros of the NC detector on the unpadded grid.
+static constexpr int kNcTfZeroPad = 4;
 // ── Windowless NC：NC bin 带宽缩放系数（>1 带宽更宽/分辨率更低，<1 相反）──
 static constexpr float kNcBandwidthScale = 1.0f;
-// ── Windowless NC + TF 重分配：窗长下限（周期数）。低频 NC 窗长被 0.075 s 上限夹到
-//    20–30 Hz 只剩 1.5–2.25 个周期，实测（labs/nc_reassign）加到 4 个周期最优 ──
-static constexpr float kNcMinPeriodsFloor = 4.0f;
-// ── Windowless NC + TF 重分配：重分配截止频率。高频 NC bin 自身的时频分辨率已经很强，
-//    搬到瞬时频率/群延迟反而更差（lab 分带线上能量：不重分配在 1–12 kHz 已 = 0.998，
-//    与全程重分配持平；20–100 Hz 只有 0.418）。截止以上退化为 bin 中心 + 窗中心，
-//    并与无重分配的 WindowlessNcFrame 逐像素一致 ──
-static constexpr float kNcReassignMaxHz = 1000.0f;
+static constexpr float kNcMinPeriodsFloor = 2.0f;
 
-// ── 频谱图显示 ──
 static constexpr float kDbFloor = -72.0f;
 static constexpr float kWindowLessNcDbFloor = -72.0f;
 static constexpr float kFreqMin = 20.0f;
@@ -93,14 +88,13 @@ enum class FrameType : int {
     kTfDerivative,
     kTfDerivativePeak,
     kNcMethod,
+    kNcTfReassignment,
     kWindowlessNc,
     kWindowlessNcTf,
-    kWindowlessNcFreq,
-    kWindowlessNcTime,
     kCount
 };
 
-static FrameType g_frame_type = FrameType::kWindowlessNc;
+static std::atomic<FrameType> g_frame_type{FrameType::kWindowlessNc};
 
 static constexpr const char* kFrameNames[] = {
     "Spectrogram",
@@ -110,10 +104,9 @@ static constexpr const char* kFrameNames[] = {
     "Derivative Reassignment",
     "Derivative + Peak Filter",
     "NC Method",
+    "NC TF Hann",
     "Windowless NC",
     "Windowless NC TF",
-    "Windowless NC Freq",
-    "Windowless NC Time",
 };
 static_assert(std::size(kFrameNames) == static_cast<int>(FrameType::kCount));
 
@@ -124,10 +117,9 @@ static TfReassignmentFrame<ColorMap> f_tf;
 static TfDerivativeReassignmentFrame<ColorMap, false> f_deriv;
 static TfDerivativeReassignmentFrame<ColorMap, true> f_deriv_pk;
 static NcReassignmentFrame<ColorMap> f_nc;
+static NcTfReassignmentFrame<ColorMap> f_nc_tf;
 static WindowlessNcFrame<ColorMap> f_windowless;
-static WindowlessNcReassignFrame<ColorMap> f_windowless_tf;
-static WindowlessNcReassignFrame<ColorMap, NcReassignMode::kFreq> f_windowless_nc_freq;
-static WindowlessNcReassignFrame<ColorMap, NcReassignMode::kTime> f_windowless_nc_time;
+
 
 static SpectrogramColumn column_;
 static ScrollingImage image_;
@@ -143,72 +135,43 @@ static ScrollingImage image_;
  */
 struct FrameParams {
     int zero_pad;          // 零填充倍数；0 = 该算法不做 FFT
-    bool rect_window;      // true = 矩形窗（NC 类直接对原始帧做 FFT，不加窗）
-    bool windowless;       // true = 无窗递归滑动 DFT（不用 FFT/窗/零填充）
+    bool hann_nc;          // true = periodic-Hann NC
+    bool sliding;
     int sub_columns;       // 时间轴子列数 = fftSize / hopSize；0 = 不做时间重分配
-    float min_periods;     // 窗长周期数下限（仅无窗 NC 法）；0 = 无下限
-    float reassign_max_hz; // 重分配截止频率(Hz，仅无窗 NC 重分配法)；0 = 不重分配
     float db_floor;        // 颜色映射的幅度下限
     const char* estimator; // 频率/时间估计算子
 };
 
 static constexpr FrameParams kFrameParams[] = {
     // kSpectrogram
-    {kZeroPadSimple, false, false, 0, 0.0f, 0.0f, kDbFloor,
+    {kZeroPadSimple, false, false, 0, kDbFloor,
      "freq: nearest bin (low) + max-hold (high)"},
     // kFreqReassignment
-    {kZeroPadFull, false, false, 0, 0.0f, 0.0f, kDbFloor,
+    {kZeroPadFull, false, false, 0, kDbFloor,
      "freq: cross-spectrum phase diff of x[n-1]"},
     // kTimeReassignment
-    {kZeroPadSimple, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
+    {kZeroPadSimple, false, false, kFftSize / kHopSize, kDbFloor,
      "time: group delay of roll(X_h,1)"},
     // kTfReassignment
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
+    {kZeroPadFull, false, false, kFftSize / kHopSize, kDbFloor,
      "freq: cross-spectrum phase diff | time: group delay of roll(X_h,1)"},
     // kTfDerivative
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
+    {kZeroPadFull, false, false, kFftSize / kHopSize, kDbFloor,
      "freq: derivative window | time: time-weighted window"},
     // kTfDerivativePeak
-    {kZeroPadFull, false, false, kFftSize / kHopSize, 0.0f, 0.0f, kDbFloor,
+    {kZeroPadFull, false, false, kFftSize / kHopSize, kDbFloor,
      "freq: derivative window | time: time-weighted window | + Loris sidelobe reject"},
     // kNcMethod
-    {kNcZeroPad, true, false, 0, 0.0f, 0.0f, kWindowLessNcDbFloor,
-     "NC: negative correlation of the bin pair"},
-    // kWindowlessNc
-    {0, false, true, 0, kNcMinPeriodsFloor, 0.0f, kWindowLessNcDbFloor,
-     "NC: sliding DFT per bin | time axis: window center (no reassignment)"},
-    // kWindowlessNcTf
-    {0, false, true, 0, kNcMinPeriodsFloor, kNcReassignMaxHz, kWindowLessNcDbFloor,
-     "+ freq/time reassignment"},
-    // kWindowlessNcFreq
-    {0, false, true, 0, kNcMinPeriodsFloor, kNcReassignMaxHz, kWindowLessNcDbFloor,
-     "+ freq reassignment"},
-    // kWindowlessNcTime
-    {0, false, true, 0, kNcMinPeriodsFloor, kNcReassignMaxHz, kWindowLessNcDbFloor,
-     "+ time reassignment"},
+    {kNcZeroPad, true, false, 0, kWindowLessNcDbFloor,
+     "NC: periodic Hann |H|^2 - g^2|B|^2 via 3-point difference"},
+    // kNcTfReassignment
+    {kNcTfZeroPad, true, false, kFftSize / kHopSize, kDbFloor,
+     "NC: Hann |H|^2 - |D|^2 | freq: 1-sample phase diff + slope | time: moment"},
+    {0, true, true, 0, kWindowLessNcDbFloor, "Window center | high band: time and frequency peak hold"},
+    {0, true, true, 0, kWindowLessNcDbFloor, "Hann NC | phase slope + time moment"},
 };
 static_assert(std::size(kFrameParams) == static_cast<int>(FrameType::kCount));
 static_assert(static_cast<int>(FrameType::kCount) <= kSelectorCols * kSelectorRows);
-
-/**
- * @brief 无窗 NC 各 bin 实际使用的窗长范围（样本）
- *
- * @return {最小窗长, 最大窗长}；非无窗方法返回 {0, 0}
- */
-static std::pair<int, int> WindowlessWindowRange() noexcept {
-    switch (g_frame_type) {
-        case FrameType::kWindowlessNc:
-            return {f_windowless.MinWindowSamples(), f_windowless.MaxWindowSamples()};
-        case FrameType::kWindowlessNcTf:
-            return {f_windowless_tf.MinWindowSamples(), f_windowless_tf.MaxWindowSamples()};
-        case FrameType::kWindowlessNcFreq:
-            return {f_windowless_nc_freq.MinWindowSamples(), f_windowless_nc_freq.MaxWindowSamples()};
-        case FrameType::kWindowlessNcTime:
-            return {f_windowless_nc_time.MinWindowSamples(), f_windowless_nc_time.MaxWindowSamples()};
-        default:
-            return {0, 0};
-    }
-}
 
 // ----------------------------------------
 // 算法切换面板
@@ -255,7 +218,7 @@ static void DrawAlgorithmSelector() noexcept {
         if (hovered && clicked)
             g_frame_type = static_cast<FrameType>(i);
 
-        const bool active = (i == static_cast<int>(g_frame_type));
+        const bool active = (i == static_cast<int>(g_frame_type.load()));
         const Color fore = active ? kSelectedFore : (hovered ? kHoverFore : kIdleFore);
         if (active)
             DrawRectangleRec(cell, fore);
@@ -280,13 +243,13 @@ static void DrawFrameParams() {
     constexpr int kLineY1 = 16;
     constexpr int kLineY2 = 28;
 
-    const FrameParams& params = kFrameParams[static_cast<int>(g_frame_type)];
+    const FrameParams& params = kFrameParams[static_cast<int>(g_frame_type.load())];
 
     std::string line1;
-    if (params.windowless) {
+    if (params.sliding) {
         line1 = std::format(
-            "FFT: none (recursive sliding DFT) | window: none | column every {} samples | floor: {:.0f} dB",
-            kHopSize, params.db_floor);
+            "Hann NC | sliding DFT below {:.0f} Hz | FFT {} / hop {} above | display hop {} | {:.0f} dB",
+            f_windowless.Crossover(), f_windowless.FftSize(), f_windowless.FftStride(), kHopSize, params.db_floor);
     }
     else {
         const int fft_len = kFftSize * params.zero_pad;
@@ -295,27 +258,24 @@ static void DrawFrameParams() {
             100.0 * (1.0 - static_cast<double>(kHopSize) / static_cast<double>(kFftSize));
         line1 = std::format(
             "FFT: {} x{} = {} (bin {:.2f} Hz) | window: {} | hop: {} ({:.1f}% overlap) | floor: {:.0f} dB",
-            kFftSize, params.zero_pad, fft_len, bin_hz, params.rect_window ? "rect" : "BH3-3T",
+            kFftSize, params.zero_pad, fft_len, bin_hz, params.hann_nc ? "Hann (NC)" : "BH3-3T",
             kHopSize, overlap_pct, params.db_floor);
     }
 
     std::string line2;
-    if (params.windowless) {
-        const auto [n_min, n_max] = WindowlessWindowRange();
+    if (params.sliding) {
+        const int n_min = f_windowless.MinWindowSamples();
+        const int n_max = f_windowless.MaxWindowSamples();
         const double ms_per_sample = 1000.0 / static_cast<double>(kSampleRate);
-        line2 = std::format("NC: {} bins (1 per pixel) | bandwidth x{:.1f} | N: {}-{} samples ({:.1f}-{:.1f} ms)",
+        line2 = std::format("NC: {} log rows | bandwidth x{:.1f} | N: {}-{} samples ({:.1f}-{:.1f} ms)",
                             kCanvasH, kNcBandwidthScale, n_min, n_max,
                             static_cast<double>(n_min) * ms_per_sample,
                             static_cast<double>(n_max) * ms_per_sample);
-        if (params.min_periods > 0.0f)
-            line2 += std::format(" | N >= {:.0f} periods", params.min_periods);
-        if (params.reassign_max_hz > 0.0f)
-            line2 += std::format(" | reassign < {:.0f} Hz", params.reassign_max_hz);
+        line2 += std::format(" | min {:.0f} cycles", kNcMinPeriodsFloor);
     }
     else {
-        // NC 类的「bin 对」间距 = 零填充倍数（见 NcReassignmentFrame）
-        if (params.rect_window)
-            line2 = std::format("NC bin pair: rect FFT (k, k+{}) | ", params.zero_pad);
+        if (params.hann_nc && params.sub_columns == 0)
+            line2 = std::format("NC: Hann 3-point difference (k+/-{}) | ", params.zero_pad);
         if (params.sub_columns > 0)
             line2 += std::format("time axis: {} sub-columns (fftSize/hop = {}/{})", params.sub_columns, kFftSize,
                                  kHopSize);
@@ -325,7 +285,10 @@ static void DrawFrameParams() {
 
     DrawText(line1.c_str(), kTextX, kLineY0, kFontSize, kTextColor);
     DrawText(line2.c_str(), kTextX, kLineY1, kFontSize, kTextColor);
-    DrawText(params.estimator, kTextX, kLineY2, kFontSize, kTextColor);
+    std::string line3 = params.estimator;
+    if (g_frame_type.load() == FrameType::kWindowlessNcTf)
+        line3 += std::format(" | TF fade: {:.0f}-{:.0f} Hz", f_windowless.FadeStart(), f_windowless.FadeEnd());
+    DrawText(line3.c_str(), kTextX, kLineY2, kFontSize, kTextColor);
 }
 
 // ----------------------------------------
@@ -338,7 +301,15 @@ extern "C" void MaCaptureCallback(ma_device* pDevice, void* pOutput, const void*
     float const* src = reinterpret_cast<float const*>(pInput);
     auto push = [&](std::span<const Color> col) { image_.PushColumn(col); };
 
-    switch (g_frame_type) {
+    const auto mode = g_frame_type.load();
+    static bool was_sliding = false;
+    const bool sliding = mode == FrameType::kWindowlessNc || mode == FrameType::kWindowlessNcTf;
+    if (sliding && !was_sliding)
+        f_windowless.Reset();
+    if (was_sliding && !sliding)
+        column_.Reset();
+    was_sliding = sliding;
+    switch (mode) {
         case FrameType::kSpectrogram:
             column_.ProcessAudio({src, frameCount}, f_sp, push);
             break;
@@ -360,17 +331,13 @@ extern "C" void MaCaptureCallback(ma_device* pDevice, void* pOutput, const void*
         case FrameType::kNcMethod:
             column_.ProcessAudio({src, frameCount}, f_nc, push);
             break;
+        case FrameType::kNcTfReassignment:
+            column_.ProcessAudio({src, frameCount}, f_nc_tf, push);
+            break;
         case FrameType::kWindowlessNc:
-            column_.ProcessAudio({src, frameCount}, f_windowless, push);
-            break;
         case FrameType::kWindowlessNcTf:
-            column_.ProcessAudio({src, frameCount}, f_windowless_tf, push);
-            break;
-        case FrameType::kWindowlessNcFreq:
-            column_.ProcessAudio({src, frameCount}, f_windowless_nc_freq, push);
-            break;
-        case FrameType::kWindowlessNcTime:
-            column_.ProcessAudio({src, frameCount}, f_windowless_nc_time, push);
+            f_windowless.SetReassignment(mode == FrameType::kWindowlessNcTf);
+            f_windowless.ProcessAudio({src, frameCount}, push);
             break;
         default:
             break;
@@ -429,11 +396,6 @@ int main(void) {
 
     ma_device device;
     ma_result result = ma_device_init(nullptr, &config, &device);
-    if (result == MA_SUCCESS)
-        ma_device_start(&device);
-    else
-        TraceLog(LOG_WARNING, "miniaudio 捕获设备初始化失败，以静默模式运行");
-
     // ── 初始化 ──
     column_.Init(kCanvasH, kSampleRate, kFftSize, kHopSize);
     f_sp.Init(kSampleRate, kFftSize, kZeroPadSimple, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
@@ -443,15 +405,15 @@ int main(void) {
     f_deriv.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_deriv_pk.Init(kSampleRate, kFftSize, kHopSize, kZeroPadFull, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
     f_nc.Init(kSampleRate, kFftSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax, kWindowLessNcDbFloor);
-    f_windowless.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax, kWindowLessNcDbFloor,
-                      kNcBandwidthScale);
-    f_windowless_tf.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax,
-                         kWindowLessNcDbFloor, kNcBandwidthScale, kNcMinPeriodsFloor, kNcReassignMaxHz);
-    f_windowless_nc_freq.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax,
-                              kWindowLessNcDbFloor, kNcBandwidthScale, kNcMinPeriodsFloor, kNcReassignMaxHz);
-    f_windowless_nc_time.Init(kSampleRate, kFftSize, kHopSize, kNcZeroPad, kCanvasH, kFreqMin, kFreqMax,
-                              kWindowLessNcDbFloor, kNcBandwidthScale, kNcMinPeriodsFloor, kNcReassignMaxHz);
+    f_nc_tf.Init(kSampleRate, kFftSize, kHopSize, kNcTfZeroPad, kCanvasH, kFreqMin, kFreqMax, kDbFloor);
+    f_windowless.Init(kSampleRate, kHopSize, kCanvasH, kFreqMin, kFreqMax, kWindowLessNcDbFloor,
+                      kNcBandwidthScale, kNcMinPeriodsFloor);
     image_.Init(kImageWidth, kCanvasH);
+
+    if (result == MA_SUCCESS)
+        ma_device_start(&device);
+    else
+        TraceLog(LOG_WARNING, "miniaudio 捕获设备初始化失败，以静默模式运行");
 
     // ── 主循环 ──
     while (!WindowShouldClose()) {
