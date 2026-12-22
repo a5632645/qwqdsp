@@ -14,7 +14,7 @@
 #include "gui_test.hpp"
 
 // 1/12-octave spectrum of NC (negative correlation) bin values instead of plain
-// FFT magnitudes: rectangular-window FFT -> per-bin NC -> octave band smoothing.
+// FFT magnitudes: Hann-window NC from three zero-padded FFT bins -> octave band smoothing.
 // Only the smoothed curve is drawn; the per-bin NC data is an intermediate.
 
 // ── Window and canvas layout ──
@@ -43,26 +43,26 @@ constexpr int kSampleRate = 48000;
 constexpr int kFftSize = 4096;
 constexpr int kHopSize = kFftSize / 4;
 
-// Rectangular window, no zero padding: NC bin k correlates FFT bins k and k+1.
-constexpr int kZeroPad = 1;
+// Periodic Hann NC: the three bins sit one window bin apart, so zero padding
+// spreads NC centres between window bins.
+constexpr float kNcHalfWidth = 0.5f;
+constexpr int kZeroPad = 2;
 constexpr int kFftLen = kFftSize * kZeroPad;
 constexpr int kBinSize = kFftLen / 2 + 1;
-constexpr int kNcSize = kBinSize - kZeroPad;
+constexpr int kNcSize = kBinSize - 2 * kZeroPad;
 constexpr float kNcBinHz = static_cast<float>(kSampleRate) / static_cast<float>(kFftLen);
 
 /// @brief Frequency (Hz) -> index of the NC bin centred nearest to it.
-///
-/// NC bin k covers FFT bins [k, k + kZeroPad], so its centre sits half a pair
-/// gap above k.
 static constexpr float FreqToNcBin(float freq) noexcept {
-    return freq / kNcBinHz - 0.5f * static_cast<float>(kZeroPad);
+    return freq / kNcBinHz - static_cast<float>(kZeroPad);
 }
 
-static std::array<float, kFftLen> in_buffer_{};
+static std::array<float, kFftSize> in_buffer_{};
 static std::array<float, kFftLen> fft_in_buffer_{};
 static std::array<std::complex<float>, kBinSize> fft_out_{};
 static qwqdsp_spectral::RealFftAdv fft_;
 static int in_count_{};
+static float nc_gain_{};
 
 // ----------------------------------------
 // octave
@@ -99,8 +99,6 @@ static void Octave_Init() {
         float fceil = fcenter * fceil_mul;
         float ffloor = fcenter / fceil_mul;
 
-        // Band edges are rounded on the NC grid, not on the FFT grid: NC bins are
-        // shifted by half a pair gap, so reusing FFT bin indices shifts every band.
         int i32_ceil_bin = static_cast<int>(std::round(FreqToNcBin(fceil)));
         int i32_floor_bin = static_cast<int>(std::round(FreqToNcBin(ffloor)));
         if (i32_ceil_bin == i32_floor_bin) {
@@ -130,6 +128,8 @@ static void Octave_Init() {
 
 static void Dsp_Init() {
     fft_.Init(kFftLen);
+    constexpr float kPi = std::numbers::pi_v<float>;
+    nc_gain_ = std::tan(kPi / kFftSize) / std::tan(kPi * kNcHalfWidth / kFftSize);
 
     // Precomputed one-pole smoothing coefficients
     float T = static_cast<float>(kHopSize) / static_cast<float>(kSampleRate);
@@ -138,18 +138,22 @@ static void Dsp_Init() {
 }
 
 static void Dsp_Process() {
-    // 1. Rectangular-window FFT of the raw frame
+    // 1. Zero-padded, unwindowed FFT of the raw frame
     std::copy(in_buffer_.begin(), in_buffer_.end(), fft_in_buffer_.begin());
     std::fill(fft_in_buffer_.begin() + kFftSize, fft_in_buffer_.end(), 0.0f);
     fft_.FFT(fft_in_buffer_, fft_out_);
 
-    // 2. Per-NC-bin negative correlation, kept in the power domain for band averaging
-    constexpr float kNormPower = (2.0f / static_cast<float>(kFftSize)) * (2.0f / static_cast<float>(kFftSize));
+    // 2. Per-NC-bin Hann square difference, kept in the power domain for band averaging
+    constexpr float kInvN = 0.5f / static_cast<float>(kFftSize);
     std::array<float, kNcSize + 1> power_cum{};
     for (int k = 0; k < kNcSize; ++k) {
-        std::complex<float> const left = fft_out_[k];
-        std::complex<float> const right = fft_out_[k + kZeroPad];
-        float nc_sum = -(left.real() * right.real() + left.imag() * right.imag()) * kNormPower;
+        std::complex<float> const xm = fft_out_[k];
+        std::complex<float> const x0 = fft_out_[k + kZeroPad];
+        std::complex<float> const xp = fft_out_[k + 2 * kZeroPad];
+        std::complex<float> const h = (2.0f * x0 - xm - xp) * kInvN;
+        std::complex<float> const diff = (xm - xp) * (nc_gain_ * kInvN);
+        std::complex<float> const d = {diff.imag(), -diff.real()};
+        float nc_sum = std::norm(h) - std::norm(d);
         power_cum[k + 1] = power_cum[k] + std::max(nc_sum, 0.0f);
     }
 
@@ -195,63 +199,6 @@ extern "C" void MaCaptureCallback(ma_device* pDevice, void* pOutput, const void*
     (void)pDevice;
     (void)pOutput;
     PushAudio(reinterpret_cast<float const*>(pInput), static_cast<int>(frameCount));
-}
-
-// ── Parabolic interpolation table (non-uniform spacing) ──
-struct ParaTap {
-    int idx_l, idx_m, idx_r;
-    float w_l, w_m, w_r;
-};
-static std::vector<ParaTap> para_table_;
-
-static void InitParaTable() {
-    const int octaveCnt = static_cast<int>(octave_idx_.size());
-    const float logMin = octave_log_freq_[0];
-    const float logMax = octave_log_freq_[octaveCnt - 1];
-    para_table_.resize(kCanvasW);
-
-    for (int px = 0; px < kCanvasW; ++px) {
-        float normPx = static_cast<float>(px) / static_cast<float>(kCanvasW - 1);
-        float logF = logMin + normPx * (logMax - logMin);
-
-        // Segment [seg, seg+1] holding logF
-        int seg = 0;
-        if (logF >= octave_log_freq_[octaveCnt - 1]) {
-            seg = octaveCnt - 2;
-        }
-        else if (logF <= octave_log_freq_[0]) {
-            seg = 0;
-        }
-        else {
-            for (int j = 0; j < octaveCnt - 1; ++j) {
-                if (logF >= octave_log_freq_[j] && logF < octave_log_freq_[j + 1]) {
-                    seg = j;
-                    break;
-                }
-            }
-        }
-
-        // 3 bands (seg-1, seg, seg+1) around that segment
-        int left = std::max(0, seg - 1);
-        int mid = seg;
-        int right = std::min(octaveCnt - 1, seg + 1);
-        if (left == mid)
-            right = std::min(octaveCnt - 1, mid + 2);
-        if (right == mid)
-            left = std::max(0, mid - 2);
-        mid = left + 1;
-
-        float x0 = octave_log_freq_[left];
-        float x1 = octave_log_freq_[mid];
-        float x2 = octave_log_freq_[right];
-
-        // Quadratic Lagrange basis
-        float w0 = (logF - x1) * (logF - x2) / ((x0 - x1) * (x0 - x2));
-        float w1 = (logF - x0) * (logF - x2) / ((x1 - x0) * (x1 - x2));
-        float w2 = (logF - x0) * (logF - x1) / ((x2 - x0) * (x2 - x1));
-
-        para_table_[px] = {left, mid, right, w0, w1, w2};
-    }
 }
 
 // ── Drawing ──
@@ -306,27 +253,32 @@ static void DrawXAxisGrid() {
 }
 
 static void DrawOctaveCurve() {
-    std::vector<Vector2> curvePoints(kCanvasW);
-    for (int px = 0; px < kCanvasW; ++px) {
-        const auto& tap = para_table_[px];
-        float dbVal = tap.w_l * octave_gain_dB_[tap.idx_l] + tap.w_m * octave_gain_dB_[tap.idx_m]
-                    + tap.w_r * octave_gain_dB_[tap.idx_r];
-        float norm = (dbVal - kDbFloor) / (-kDbFloor);
-        float y = kCanvasY + kCanvasH - norm * kCanvasH;
-        curvePoints[px] = {static_cast<float>(kCanvasX + px), y};
+    const int octaveCnt = static_cast<int>(octave_idx_.size());
+    const float logMin = octave_log_freq_[0];
+    const float logMax = octave_log_freq_[octaveCnt - 1];
+    int prev_x = 0;
+    int prev_y = 0;
+    for (int i = 0; i < octaveCnt; ++i) {
+        float normX = (octave_log_freq_[i] - logMin) / (logMax - logMin);
+        float normY = (octave_gain_dB_[i] - kDbFloor) / (-kDbFloor);
+        int x = kCanvasX + static_cast<int>(std::lround(normX * static_cast<float>(kCanvasW - 1)));
+        int y = kCanvasY + kCanvasH - static_cast<int>(std::lround(normY * static_cast<float>(kCanvasH)));
+        if (i > 0) {
+            DrawLine(prev_x, prev_y, x, y, kCurveColor);
+        }
+        prev_x = x;
+        prev_y = y;
     }
-    DrawLineStrip(curvePoints.data(), kCanvasW, kCurveColor);
 }
 
 // ── GUI test: deterministic signal + screenshot ──
 static constexpr bool kGuiTest = false;
 static constexpr char const* kShotPath = "temp/nc_octave_spectrum/shots/spectrum.png";
 
-/// @brief Feed sines snapped to NC bin-pair centres.
+/// @brief Feed sines snapped to NC bin centres.
 ///
-/// A bin-centred tone yields zero negative correlation, so a visible test tone has
-/// to sit between two bins. Nominal frequencies are snapped to the nearest pair
-/// centre of the current grid (and dropped above Nyquist), so the same signal works
+/// Hann NC peaks on a bin centre. Nominal frequencies are snapped to the nearest
+/// bin of the current grid (and dropped above Nyquist), so the same signal works
 /// for any fftSize. Equal amplitudes make the 4.5 dB/octave tilt directly readable.
 static void FeedTestSignal() {
     constexpr float kNominalFreqs[] = {205.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f};
@@ -336,8 +288,8 @@ static void FeedTestSignal() {
 
     std::vector<double> freqs;
     for (float freq : kNominalFreqs) {
-        float pair_centre = std::round(freq / kNcBinHz - 0.5f) + 0.5f;
-        double tone = static_cast<double>(pair_centre) * kNcBinHz;
+        float fft_bin_centre = std::round(FreqToNcBin(freq)) + static_cast<float>(kZeroPad);
+        double tone = static_cast<double>(fft_bin_centre) * kNcBinHz;
         if (tone < 0.5 * kSampleRate) {
             freqs.push_back(tone);
         }
@@ -370,7 +322,6 @@ int main(void) {
     // ── Initialize DSP ──
     Octave_Init();
     Dsp_Init();
-    InitParaTable();
 
     // ── miniaudio loopback capture ──
     ma_device device{};
