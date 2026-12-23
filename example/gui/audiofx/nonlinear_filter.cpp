@@ -11,7 +11,7 @@
 #include "slider.hpp"
 
 #include "qwqdsp/convert.hpp"
-#include "qwqdsp/filter/tpt/matched_tpt_svf.hpp"
+#include "qwqdsp/filter/matched_svf_design.hpp"
 #include "qwqdsp/multirate/oversample.hpp"
 #include "qwqdsp/oscillator/polyblep.hpp"
 
@@ -26,7 +26,7 @@ static float MixMatchedTptSvf2(std::array<float, 3> const& mix, float lp, float 
     return mix[0] * lp + mix[1] * bp + mix[2] * hp;
 }
 
-class SvfTPT {
+class NonlinearSvf {
 public:
     void Reset() noexcept {
         s1_ = 0;
@@ -38,10 +38,10 @@ public:
      * @param r2 <0:不稳定 =0:无阻尼 0~1:复共轭极点 >1:分裂成两个单极点
      */
     void SetCoeffSVF(float w, float r2) noexcept {
-        auto const params = detail::DesignMatchedTptSvf2(w, 0.5 * static_cast<double>(r2), 2.0f, true);
-        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
-        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
-        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        auto const params = detail::DesignMatchedSvf2(w, 0.5 * static_cast<double>(r2), 2.0f, true);
+        auto const lp = detail::MatchedSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedSvf2Mix(params, 0.0, 0.0, 1.0);
         double const r2_z = 2.0 * params.zeta_z;
         g_ = static_cast<float>(params.g);
         g1_ = static_cast<float>(r2_z + params.g);
@@ -236,10 +236,10 @@ public:
      * @param k [0,2] => [实数极点,自震荡]
      */
     void Set(float w, float k) noexcept {
-        auto const params = detail::DesignMatchedTptSvf2(w, 1.0 - 0.5 * static_cast<double>(k), 2.0f, true);
-        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
-        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
-        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        auto const params = detail::DesignMatchedSvf2(w, 1.0 - 0.5 * static_cast<double>(k), 2.0f, true);
+        auto const lp = detail::MatchedSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedSvf2Mix(params, 0.0, 0.0, 1.0);
         g_ = static_cast<float>(params.g);
         glp_ = static_cast<float>(params.g / (1.0 + params.g));
         k_ = static_cast<float>(2.0 * (1.0 - params.zeta_z));
@@ -270,10 +270,10 @@ class TransposeSallenKeyTrackingHp {
 public:
     void Set(float lp_w, float hp_w, float k) noexcept {
         float const hp_g = std::tan(hp_w * 0.5f);
-        auto const params = detail::DesignMatchedTptSvf2(lp_w, 1.0 - 0.5 * static_cast<double>(k), 2.0f, true);
-        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
-        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
-        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        auto const params = detail::DesignMatchedSvf2(lp_w, 1.0 - 0.5 * static_cast<double>(k), 2.0f, true);
+        auto const lp = detail::MatchedSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedSvf2Mix(params, 0.0, 0.0, 1.0);
         lp_coeff_ = static_cast<float>(params.g / (1.0 + params.g));
         hp_lp_coeff_ = hp_g / (1.0f + hp_g);
         // The LP-HP loop reaches zero phase at sqrt(g * hp_g), with magnitude g / (g + hp_g).
@@ -628,7 +628,7 @@ static std::atomic<float> osc_level{0.5f};
 static std::atomic<float> scream_amount{0.5f};
 
 static SawOsc saw;
-static qwqdsp_filter::SvfTPT svf_tpt;
+static qwqdsp_filter::NonlinearSvf svf_tpt;
 static qwqdsp_filter::Ladder ladder;
 static qwqdsp_filter::Ladder8Pole ladder_8pole;
 static qwqdsp_filter::TransposeSallenKey sallen_key;

@@ -1,5 +1,5 @@
 #pragma once
-#include "matched_tpt_svf.hpp"
+#include "../matched_svf_design.hpp"
 #include <array>
 #include <cmath>
 
@@ -50,10 +50,10 @@ public:
      */
     void Set(float w, float k, float sigma = kDefaultSigma, bool prewarp = true) noexcept {
         double const zeta = 1.0 - 0.5 * static_cast<double>(k);
-        auto const params = detail::DesignMatchedTptSvf2(w, zeta, sigma, prewarp);
-        auto const lp = detail::MatchedTptSvf2Mix(params, 1.0, 0.0, 0.0);
-        auto const bp = detail::MatchedTptSvf2Mix(params, 0.0, 1.0, 0.0);
-        auto const hp = detail::MatchedTptSvf2Mix(params, 0.0, 0.0, 1.0);
+        auto const params = detail::DesignMatchedSvf2(w, zeta, sigma, prewarp);
+        auto const lp = detail::MatchedSvf2Mix(params, 1.0, 0.0, 0.0);
+        auto const bp = detail::MatchedSvf2Mix(params, 0.0, 1.0, 0.0);
+        auto const hp = detail::MatchedSvf2Mix(params, 0.0, 0.0, 1.0);
 
         g_ = static_cast<float>(params.g);
         glp_ = static_cast<float>(params.g / (1.0 + params.g));

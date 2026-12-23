@@ -6,12 +6,12 @@
 // 其中 g 是该滤波器积分器使用的预扭曲截止增益。失败返回非零退出码。
 #include <qwqdsp/filter/iir_design.hpp>
 #include <qwqdsp/filter/tpt/ladder.hpp>
-#include <qwqdsp/filter/tpt/matched_tpt_svf.hpp>
+#include <qwqdsp/filter/matched_svf_design.hpp>
 #include <qwqdsp/filter/tpt/ladder_8pole.hpp>
 #include <qwqdsp/filter/tpt/one_pole_tpt.hpp>
 #include <qwqdsp/filter/tpt/onepole_tpt_shelf.hpp>
 #include <qwqdsp/filter/tpt/ota_one_pole.hpp>
-#include <qwqdsp/filter/tpt/svf_tpt.hpp>
+#include <qwqdsp/filter/tpt_svf.hpp>
 #include <qwqdsp/filter/tpt/svf_tpt_bandpass.hpp>
 #include <qwqdsp/filter/tpt/svf_tpt_shelf.hpp>
 #include <qwqdsp/filter/tpt/transpose_sallen_key.hpp>
@@ -188,41 +188,40 @@ void CheckSvf() {
     double const g = std::tan(w0 / 2.0);
     double const r2 = 1.0 / q;
 
-    qwqdsp_filter::SvfTPT f;
-    f.SetCoeffQ(static_cast<float>(w0), static_cast<float>(q));
-
+    qwqdsp_filter::TptSvf<2> f;
+    qwqdsp_filter::BilinearSvfDesign design;
     f.Reset();
-    CheckResponse("SvfTPT LP", [&](double x) { return f.TickLowpass(static_cast<float>(x)); },
+    CheckResponse("TptSvf<2> LP", [&, c = f.Prepare(design.Lowpass(w0, q))](double x) { return f.Tick(float(x), c); },
                   [&](double w) {
                       Complex const s = S(w, g);
                       return 1.0 / (s * s + r2 * s + 1.0);
                   });
     f.Reset();
-    CheckResponse("SvfTPT HP", [&](double x) { return f.TickHighpass(static_cast<float>(x)); },
+    CheckResponse("TptSvf<2> HP", [&, c = f.Prepare(design.Highpass(w0, q))](double x) { return f.Tick(float(x), c); },
                   [&](double w) {
                       Complex const s = S(w, g);
                       return s * s / (s * s + r2 * s + 1.0);
                   });
     f.Reset();
-    CheckResponse("SvfTPT BP", [&](double x) { return f.TickBandpass(static_cast<float>(x)); },
+    CheckResponse("TptSvf<2> BP", [&, c = f.Prepare(design.Bandpass(w0, q))](double x) { return f.Tick(float(x), c); },
                   [&](double w) {
                       Complex const s = S(w, g);
                       return s / (s * s + r2 * s + 1.0);
                   });
     f.Reset();
-    CheckResponse("SvfTPT norm BP", [&](double x) { return f.TickNormBandpass(static_cast<float>(x)); },
+    CheckResponse("TptSvf<2> norm BP", [&, c = f.Prepare(design.NormalizedBandpass(w0, q))](double x) { return f.Tick(float(x), c); },
                   [&](double w) {
                       Complex const s = S(w, g);
                       return r2 * s / (s * s + r2 * s + 1.0);
                   });
     f.Reset();
-    CheckResponse("SvfTPT notch", [&](double x) { return f.TickNotch(static_cast<float>(x)); },
+    CheckResponse("TptSvf<2> notch", [&, c = f.Prepare(design.Notch(w0, q))](double x) { return f.Tick(float(x), c); },
                   [&](double w) {
                       Complex const s = S(w, g);
                       return (s * s + 1.0) / (s * s + r2 * s + 1.0);
                   });
     f.Reset();
-    CheckResponse("SvfTPT allpass", [&](double x) { return f.TickAllpass(static_cast<float>(x)); },
+    CheckResponse("TptSvf<2> allpass", [&, c = f.Prepare(design.Allpass(w0, q))](double x) { return f.Tick(float(x), c); },
                   [&](double w) {
                       Complex const s = S(w, g);
                       return (s * s - r2 * s + 1.0) / (s * s + r2 * s + 1.0);
@@ -282,15 +281,11 @@ void CheckTransposeSallenKey() {
     qwqdsp_filter::TransposeSallenKey f;
     f.Set(static_cast<float>(w0), static_cast<float>(k));
 
-    qwqdsp_filter::MatchedTPTSvf2 ref_lp;
-    qwqdsp_filter::MatchedTPTSvf2 ref_bp;
-    qwqdsp_filter::MatchedTPTSvf2 ref_hp;
-    ref_lp.SetCoeff(static_cast<float>(w0), static_cast<float>(zeta), 1.0f, 0.0f, 0.0f,
-                    qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true);
-    ref_bp.SetCoeff(static_cast<float>(w0), static_cast<float>(zeta), 0.0f, 1.0f, 0.0f,
-                    qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true);
-    ref_hp.SetCoeff(static_cast<float>(w0), static_cast<float>(zeta), 0.0f, 0.0f, 1.0f,
-                    qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true);
+    qwqdsp_filter::TptSvf<2> ref_lp, ref_bp, ref_hp;
+    qwqdsp_filter::MatchedSvfDesign design{qwqdsp_filter::TransposeSallenKey::kDefaultSigma, true};
+    auto const c_lp = ref_lp.Prepare(design.Lowpass(w0, 0.5 / zeta));
+    auto const c_bp = ref_bp.Prepare(design.Bandpass(w0, 0.5 / zeta));
+    auto const c_hp = ref_hp.Prepare(design.Highpass(w0, 0.5 / zeta));
 
     f.Reset();
     ref_lp.Reset();
@@ -302,9 +297,9 @@ void CheckTransposeSallenKey() {
     for (size_t n = 0; n < kFftSize; ++n) {
         float const x = n == 0 ? 1.0f : 0.0f;
         auto const out = f.Tick(x);
-        max_diff_lp = std::max(max_diff_lp, static_cast<double>(std::abs(out.lp2 - ref_lp.Tick(x))));
-        max_diff_bp = std::max(max_diff_bp, static_cast<double>(std::abs(out.bp2 - ref_bp.Tick(x))));
-        max_diff_hp = std::max(max_diff_hp, static_cast<double>(std::abs(out.hp2 - ref_hp.Tick(x))));
+        max_diff_lp = std::max(max_diff_lp, static_cast<double>(std::abs(out.lp2 - ref_lp.Tick(x, c_lp))));
+        max_diff_bp = std::max(max_diff_bp, static_cast<double>(std::abs(out.bp2 - ref_bp.Tick(x, c_bp))));
+        max_diff_hp = std::max(max_diff_hp, static_cast<double>(std::abs(out.hp2 - ref_hp.Tick(x, c_hp))));
     }
     Check(max_diff_lp <= 1e-5, "TransposeSallenKey LP vs matched SVF2", max_diff_lp, 1e-5);
     Check(max_diff_bp <= 1e-5, "TransposeSallenKey BP vs matched SVF2", max_diff_bp, 1e-5);
@@ -377,12 +372,11 @@ void CheckTransposeSvfMultiInput() {
     qwqdsp_filter::TransposeSvfTPT multi;
     multi.SetCoeffQ(w0, q);
 
-    qwqdsp_filter::SvfTPT ref_hp;
-    qwqdsp_filter::SvfTPT ref_bp;
-    qwqdsp_filter::SvfTPT ref_lp;
-    ref_hp.SetCoeffQ(w0, q);
-    ref_bp.SetCoeffQ(w0, q);
-    ref_lp.SetCoeffQ(w0, q);
+    qwqdsp_filter::TptSvf<2> ref_lp, ref_bp, ref_hp;
+    qwqdsp_filter::BilinearSvfDesign design;
+    auto const c_lp = ref_lp.Prepare(design.Lowpass(w0, q));
+    auto const c_bp = ref_bp.Prepare(design.Bandpass(w0, q));
+    auto const c_hp = ref_hp.Prepare(design.Highpass(w0, q));
 
     float max_diff = 0.0f;
     for (size_t n = 0; n < kFftSize; ++n) {
@@ -392,9 +386,9 @@ void CheckTransposeSvfMultiInput() {
         float const x_lp = std::sin(0.031f * fn);
 
         float const got = multi.Tick(x_hp, x_bp, x_lp);
-        float const expected = ref_hp.TickHighpass(x_hp)
-                             + ref_bp.TickBandpass(x_bp)
-                             + ref_lp.TickLowpass(x_lp);
+        float const expected = ref_hp.Tick(x_hp, c_hp)
+                             + ref_bp.Tick(x_bp, c_bp)
+                             + ref_lp.Tick(x_lp, c_lp);
         max_diff = std::max(max_diff, std::abs(got - expected));
     }
     Check(max_diff <= 1e-5f, "TransposeSvfTPT three-input", static_cast<double>(max_diff), 1e-5);

@@ -1,4 +1,6 @@
-#include <qwqdsp/filter/tpt/matched_tpt_svf.hpp>
+#include <qwqdsp/filter/cytomic_svf.hpp>
+#include <qwqdsp/filter/tpt_svf.hpp>
+#include <qwqdsp/filter/matched_svf_design.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -9,8 +11,10 @@
 #include <vector>
 
 namespace {
-using qwqdsp_filter::MatchedTPTSvf1;
-using qwqdsp_filter::MatchedTPTSvf2;
+using qwqdsp_filter::BilinearSvfDesign;
+using qwqdsp_filter::MatchedSvfDesign;
+using qwqdsp_filter::CytomicSvf;
+using qwqdsp_filter::TptSvf;
 
 constexpr double kPi = std::numbers::pi_v<double>;
 
@@ -114,6 +118,23 @@ std::vector<double> ExpectedImpulse2(Coeff2 const& c, size_t n) {
     return y;
 }
 
+template<class State, class Coeff>
+void CheckImpulse(Coeff const& coeff, std::vector<double> const& expected, std::string_view tag) {
+    State state;
+    double error = 0.0;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        float const y = state.Tick(i == 0 ? 1.0f : 0.0f, coeff);
+        if (!std::isfinite(y)) {
+            Check(false, tag, y, 2e-4);
+            return;
+        }
+        error = std::max(error, std::abs(y - expected[i]));
+    }
+    Check(error <= 2e-4, tag, error, 2e-4);
+    state.Reset();
+    Check(state.Tick(0.0f, coeff) == 0.0f, "SVF reset", error, 0);
+}
+
 void Test1() {
     constexpr size_t kN = 256;
     double const fs = 48000.0;
@@ -135,17 +156,17 @@ void Test1() {
                     Coeff1 const expected = Match1(wc, mix[0], mix[1], sigma, prewarp);
                     auto const expected_y = ExpectedImpulse1(expected, kN);
 
-                    MatchedTPTSvf1 f;
-                    f.SetCoeff(static_cast<float>(wc), static_cast<float>(mix[0]), static_cast<float>(mix[1]),
-                               static_cast<float>(sigma), prewarp);
-                    double max_abs = 0.0;
-                    for (size_t i = 0; i < kN; ++i) {
-                        double const got = f.Tick(i == 0 ? 1.0f : 0.0f);
-                        max_abs = std::max(max_abs, std::abs(got - expected_y[i]));
+                    MatchedSvfDesign const design{float(sigma), prewarp};
+                    auto const params = design.FirstOrder(wc, mix[0], mix[1]);
+                    auto const tag = std::format("matched 1 fc={} sigma={} prewarp={}", fc, sigma, prewarp);
+                    CheckImpulse<TptSvf<1>>(TptSvf<1>::Prepare(params), expected_y, tag);
+                    CheckImpulse<CytomicSvf<1>>(CytomicSvf<1>::Prepare(params), expected_y, tag);
+                    if (!prewarp) {
+                        auto const blt = BilinearSvfDesign{}.FirstOrder(wc, mix[0], mix[1]);
+                        auto const y = ExpectedImpulse1({std::tan(wc / 2), mix[0], mix[1]}, kN);
+                        CheckImpulse<TptSvf<1>>(TptSvf<1>::Prepare(blt), y, "bilinear TPT 1");
+                        CheckImpulse<CytomicSvf<1>>(CytomicSvf<1>::Prepare(blt), y, "bilinear Cytomic 1");
                     }
-                    auto const tag = std::format("matched-svf1 sigma={} fc={} prewarp={} m=({}, {})", sigma, fc,
-                                                 prewarp, mix[0], mix[1]);
-                    Check(max_abs <= 2e-4, tag, max_abs, 2e-4);
                 }
             }
         }
@@ -168,6 +189,7 @@ void Test2() {
     };
     Mix const mixes[] = {
         {"LP", 1.0, 0.0, 0.0},
+        {"Negative LP", -1.5, 0.0, 0.0},
         {"HP", 0.0, 0.0, 1.0},
         {"BP", 0.0, 2.0, 0.0},
         {"BP Q", 0.0, 1.0, 0.0},
@@ -190,21 +212,75 @@ void Test2() {
                         Coeff2 const expected = Match2(wc, zeta, mix.m0, mix.m1, mix.m2, sigma, prewarp);
                         auto const expected_y = ExpectedImpulse2(expected, kN);
 
-                        MatchedTPTSvf2 f;
-                        f.SetCoeff(static_cast<float>(wc), static_cast<float>(zeta),
-                                   static_cast<float>(mix.m0), static_cast<float>(mix.m1),
-                                   static_cast<float>(mix.m2), static_cast<float>(sigma), prewarp);
-                        double max_abs = 0.0;
-                        for (size_t i = 0; i < kN; ++i) {
-                            double const got = f.Tick(i == 0 ? 1.0f : 0.0f);
-                            max_abs = std::max(max_abs, std::abs(got - expected_y[i]));
+                        MatchedSvfDesign const design{float(sigma), prewarp};
+                        auto const params = design.SecondOrder(wc, zeta, mix.m0, mix.m1, mix.m2);
+                        auto const tag = std::format("matched 2 {} fc={} zeta={} prewarp={}", mix.name, fc, zeta, prewarp);
+                        CheckImpulse<TptSvf<2>>(TptSvf<2>::Prepare(params), expected_y, tag);
+                        CheckImpulse<CytomicSvf<2>>(CytomicSvf<2>::Prepare(params), expected_y, tag);
+                        if (!prewarp) {
+                            auto const blt = BilinearSvfDesign{}.SecondOrder(wc, zeta, mix.m0, mix.m1, mix.m2);
+                            auto const y = ExpectedImpulse2({std::tan(wc / 2), 2*zeta, mix.m0, mix.m1, mix.m2}, kN);
+                            CheckImpulse<TptSvf<2>>(TptSvf<2>::Prepare(blt), y, "bilinear TPT 2");
+                            CheckImpulse<CytomicSvf<2>>(CytomicSvf<2>::Prepare(blt), y, "bilinear Cytomic 2");
                         }
-                        auto const tag = std::format("matched-svf2 {} sigma={} fc={} zeta={} prewarp={}", mix.name,
-                                                     sigma, fc, zeta, prewarp);
-                        Check(max_abs <= 2e-4, tag, max_abs, 2e-4);
                     }
                 }
             }
+        }
+    }
+}
+
+void TestPresets() {
+    constexpr float kW = 1.25f;
+    constexpr float kQ = 0.8f;
+    constexpr double kDamping = 1.0 / kQ;
+    constexpr size_t kN = 256;
+    BilinearSvfDesign const blt;
+    MatchedSvfDesign const matched;
+    auto check = [&](auto bilinear, auto ivantsov, double k, double lp, double bp, double hp, double scale) {
+        auto const ref = ExpectedImpulse2({std::tan(kW / 2.0) * scale, k, lp, bp, hp}, kN);
+        auto const mapped = ExpectedImpulse2(Match2(kW * scale, k / 2, lp, bp, hp, 2, false), kN);
+        CheckImpulse<TptSvf<2>>(TptSvf<2>::Prepare(bilinear), ref, "TPT preset");
+        CheckImpulse<CytomicSvf<2>>(CytomicSvf<2>::Prepare(bilinear), ref, "Cytomic preset");
+        CheckImpulse<TptSvf<2>>(TptSvf<2>::Prepare(ivantsov), mapped, "matched TPT preset");
+        CheckImpulse<CytomicSvf<2>>(CytomicSvf<2>::Prepare(ivantsov), mapped, "matched Cytomic preset");
+    };
+    check(blt.Pass(), matched.Pass(), kDamping, 1, kDamping, 1, 1);
+    check(blt.Peak(kW, kQ), matched.Peak(kW, kQ), kDamping, -1, 0, 1, 1);
+    check(blt.Notch(kW, kQ), matched.Notch(kW, kQ), kDamping, 1, 0, 1, 1);
+    check(blt.Allpass(kW, kQ), matched.Allpass(kW, kQ), kDamping, 1, -kDamping, 1, 1);
+    check(blt.NormalizedBandpass(kW, kQ), matched.NormalizedBandpass(kW, kQ), kDamping, 0, kDamping, 0, 1);
+    for (float db : {-12.f, 0.f, 12.f}) {
+        double const a = std::pow(10.0, db / 40.0);
+        check(blt.Bell(kW, kQ, db), matched.Bell(kW, kQ, db), kDamping / a, 1, kDamping * a, 1, 1);
+        check(blt.LowShelf(kW, kQ, db), matched.LowShelf(kW, kQ, db),
+              kDamping, a * a, kDamping * a, 1, 1 / std::sqrt(a));
+        check(blt.HighShelf(kW, kQ, db), matched.HighShelf(kW, kQ, db),
+              kDamping, 1, kDamping * a, a * a, std::sqrt(a));
+    }
+}
+
+void TestSwitching() {
+    CytomicSvf<2> cytomic;
+    TptSvf<2> tpt;
+    for (int i = 0; i < 4096; ++i) {
+        float const w = (i % 2) ? 0.007f : 2.6f;
+        float const x = std::sin(0.01f * i);
+        auto const p = MatchedSvfDesign{}.Lowpass(w, 0.7f);
+        double const error = std::abs(cytomic.Tick(x, cytomic.Prepare(p)) - tpt.Tick(x, tpt.Prepare(p)));
+        Check(error < 1e-5, "switching", error, 1e-5);
+    }
+    for (float w : {0.f, std::numbers::pi_v<float>}) {
+        auto const c1 = CytomicSvf<1>::Prepare(BilinearSvfDesign{}.Lowpass(w));
+        auto const c2 = CytomicSvf<2>::Prepare(BilinearSvfDesign{}.Lowpass(w, 0.7f));
+        float const expected = w == 0 ? 0.0f : 1.0f;
+        Check(c1.a == expected && std::abs(c2.a3 - expected) < 1e-6, "bilinear endpoints", c2.a3, expected);
+        for (bool prewarp : {false, true}) {
+            MatchedSvfDesign const design{2, prewarp};
+            CytomicSvf<1> first;
+            float const y1 = first.Tick(1, first.Prepare(design.Lowpass(w)));
+            float const y2 = cytomic.Tick(1, cytomic.Prepare(design.Lowpass(w, 0.7f)));
+            Check(std::isfinite(y1) && std::isfinite(y2), "endpoints", y2, 0);
         }
     }
 }
@@ -213,6 +289,8 @@ void Test2() {
 int main() {
     Test1();
     Test2();
+    TestPresets();
+    TestSwitching();
 
     if (g_failures != 0) {
         std::cout << std::format("{} failure(s)\n", g_failures);

@@ -1,6 +1,5 @@
 #include <AudioFile.h>
 #include <qwqdsp/convert.hpp>
-#include <qwqdsp/filter/svf.hpp>
 #include <qwqdsp/oscillator/noise.hpp>
 #include <qwqdsp/oscillator/vic_sine_osc.hpp>
 #include <qwqdsp/pitch/yin.hpp>
@@ -45,12 +44,6 @@ private:
 
 int main() {
     AudioFile<float> file{qwqdsp_support::WormholeWav()};
-
-    // qwqdsp_filter::SVF lpf;
-    // lpf.MakeLowpass(qwqdsp::convert::Freq2W(500.0f, file.getSampleRate()), std::numbers::sqrt2_v<float> / 2);
-    // for (auto& x : file.samples.front()) {
-    //     x = lpf.Tick(x);
-    // }
 
     qwqdsp_segement::AnalyzeAuto<false> aa;
     aa.SetHop(512);

@@ -12,7 +12,8 @@
 #include "qwqdsp/filter/tpt/ladder.hpp"
 #include "qwqdsp/filter/tpt/ladder_8pole.hpp"
 #include "qwqdsp/filter/tpt/ota_one_pole.hpp"
-#include "qwqdsp/filter/tpt/svf_tpt.hpp"
+#include "qwqdsp/filter/tpt_svf.hpp"
+#include "qwqdsp/filter/bilinear_svf_design.hpp"
 #include "qwqdsp/filter/tpt/transpose_sallen_key.hpp"
 #include "qwqdsp/oscillator/polyblep.hpp"
 
@@ -60,7 +61,8 @@ static std::atomic<float> output_gain{0.35f};
 static std::atomic<float> osc_level{0.5f};
 
 static SawOsc saw;
-static qwqdsp_filter::SvfTPT svf_tpt;
+static qwqdsp_filter::TptSvf<2> svf_tpt;
+static qwqdsp_filter::TptSvf<2>::Coeffs svf_coeffs{};
 static qwqdsp_filter::Ladder ladder;
 static qwqdsp_filter::Ladder8Pole ladder_8pole;
 static qwqdsp_filter::TransposeSallenKey sallen_key;
@@ -93,7 +95,7 @@ static OutputMode effectiveOutputMode(FilterType type, OutputMode mode) noexcept
 static void updateFilterCoeff(FilterType type, float w, float res) noexcept {
     switch (type) {
     case FilterType::SvfTPT:
-        svf_tpt.SetCoeffQ(w, scale(res, 0.5f, 20.0f));
+        svf_coeffs = svf_tpt.Prepare(qwqdsp_filter::BilinearSvfDesign{}.Lowpass(w, scale(res, 0.5f, 20.0f)));
         break;
     case FilterType::Ladder:
         ladder.Set(w, scale(res, 0.0f, 3.9f), 1.0f);
@@ -116,14 +118,10 @@ static float tickFilter(FilterType type, OutputMode mode, float x) noexcept {
     mode = effectiveOutputMode(type, mode);
 
     switch (type) {
-    case FilterType::SvfTPT:
-        if (mode == OutputMode::Bandpass) {
-            return svf_tpt.TickBandpass(x);
-        }
-        if (mode == OutputMode::Highpass) {
-            return svf_tpt.TickHighpass(x);
-        }
-        return svf_tpt.TickLowpass(x);
+    case FilterType::SvfTPT: {
+        auto const [hp, bp, lp] = svf_tpt.TickModes(x, svf_coeffs);
+        return mode == OutputMode::Bandpass ? bp : mode == OutputMode::Highpass ? hp : lp;
+    }
     case FilterType::Ladder:
         if (mode == OutputMode::Bandpass) {
             return ladder.TickBandpass(x);
