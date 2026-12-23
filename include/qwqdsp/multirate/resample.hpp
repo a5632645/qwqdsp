@@ -1,7 +1,9 @@
 #pragma once
 #include "../interpolation.hpp"
 #include "../window/kaiser.hpp"
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <numbers>
 #include <span>
 #include <vector>
@@ -10,80 +12,91 @@ namespace qwqdsp_multirate {
 class Resample {
 public:
     /**
-     * @param atten (>0)dB 这决定了target_fs/2处的衰减值
-     * @param kernel_len >=3 必须是奇数，越大过渡带越小，计算量越大
-     * @param oversample >0 越大质量越好，内存需求越大
+     * Builds a symmetric Kaiser-windowed sinc prototype at unity ratio.
+     * The first-null estimate does not guarantee attenuation at Nyquist.
+     * If the transition occupies the entire band, only the Kaiser window remains.
+     * @param atten Positive sidelobe attenuation in dB used to select Kaiser beta.
+     * @param kernel_len Odd prototype length of at least three samples.
+     * @param oversample Number of intermediate table entries per sample interval.
      */
-    void Init(float source_fs, float target_fs, float atten, size_t kernel_len, size_t oversample) {
-        assert(kernel_len % 2 == 1);
-        assert(source_fs > 0.0f && target_fs > 0.0f && atten > 0.0f && oversample > 0);
+    void Init(float atten, size_t kernel_len, size_t oversample) {
+        assert(kernel_len >= 3 && kernel_len % 2 == 1);
+        assert(atten > 0.0f && oversample > 0);
 
-        phase_inc_ = source_fs / target_fs;
-        kernel_len_ = kernel_len;
-        oversample_plus1_ = oversample + 1;
-
-        size_t const lut_size = (kernel_len - 1) * oversample_plus1_ + 1;
-        kernel_.resize(lut_size + 1, 0.0f);
+        half_len_ = (kernel_len - 1) / 2;
+        table_density_ = oversample + 1;
+        size_t const last = half_len_ * table_density_;
+        kernel_.resize(last + 2);
         float const beta = qwqdsp_window::Kaiser::Beta(atten);
-        float const width = qwqdsp_window::Kaiser::MainLobeWidth(beta) * std::numbers::pi_v<float>
-                          * 2.0f / static_cast<float>(kernel_len);
-
-        std::span kernel_block{kernel_.data(), lut_size};
-        {
-            float cutoff = 0.0f;
-            cutoff = std::numbers::pi_v<float> * std::min(1.0f, target_fs / source_fs) * 0.97f;
-
-            float const center = (static_cast<float>(kernel_block.size()) - 1.0f) / 2.0f;
-            float const omega = cutoff / static_cast<float>(oversample_plus1_);
-            for (size_t i = 0; i < kernel_block.size(); ++i) {
-                float t = static_cast<float>(i) - center;
-                [[unlikely]]
-                if (t == 0.0f) {
-                    kernel_block[i] = cutoff / std::numbers::pi_v<float>;
-                }
-                else {
-                    kernel_block[i] =
-                        std::sin(omega * t) * static_cast<float>(oversample_plus1_) / (std::numbers::pi_v<float> * t);
-                }
-            }
+        // Reserve the distance to the first Kaiser null below Nyquist.
+        // Stretching the table scales both cutoff and transition width by min(1, ratio).
+        double const width = qwqdsp_window::Kaiser::MainLobeWidth(beta) / static_cast<double>(half_len_);
+        double const cutoff = std::max(0.0, 1.0 - width);
+        double const norm = 1.0 / qwqdsp_cephes::Bessel::i0(beta);
+        kernel_[0] = 1.0f;
+        for (size_t i = 1; i <= last; ++i) {
+            double const t = static_cast<double>(i) / table_density_;
+            double const u = static_cast<double>(i) / last;
+            double const window = qwqdsp_cephes::Bessel::i0(beta * std::sqrt(1.0 - u * u)) * norm;
+            double const angle = std::numbers::pi * cutoff * t;
+            // For very short kernels the normalized sinc tends to unity as cutoff approaches zero.
+            double const sinc = angle == 0.0 ? 1.0 : std::sin(angle) / angle;
+            kernel_[i] = static_cast<float>(window * sinc);
         }
-
-        qwqdsp_window::Kaiser::ApplyWindow(kernel_block, beta, false);
+        kernel_[last + 1] = 0.0f;
+        SetRatio(1.0);
     }
 
-    std::vector<float> Process(std::span<float> x) {
-        std::vector<float> r;
+    void Init(float source_fs, float target_fs, float atten, size_t kernel_len, size_t oversample) {
+        assert(source_fs > 0.0f && target_fs > 0.0f);
+        Init(atten, kernel_len, oversample);
+        SetRatio(static_cast<double>(target_fs) / source_fs);
+    }
 
-        double position = 0.0;
-        int const half_len = static_cast<int>((kernel_len_ - 1) / 2);
-        while (position < static_cast<double>(x.size())) {
-            float sum{};
-            float weight_sum{};
-            int const base = static_cast<int>(std::floor(position));
-            float const frac = static_cast<float>(position - static_cast<double>(base));
-            for (int tap = -half_len; tap <= half_len; ++tap) {
-                int const index = base + tap;
-                if (index < 0 || index >= static_cast<int>(x.size()))
-                    continue;
-                float const table_pos = static_cast<float>(half_len - tap) * static_cast<float>(oversample_plus1_)
-                                      + frac * static_cast<float>(oversample_plus1_);
-                size_t const table_index = std::min(static_cast<size_t>(table_pos), kernel_.size() - 2);
-                float const table_frac = table_pos - static_cast<float>(table_index);
-                float const weight =
-                    qwqdsp::Interpolation::Linear(kernel_[table_index], kernel_[table_index + 1], table_frac);
-                sum += weight * x[static_cast<size_t>(index)];
+    /** Sets output rate / input rate for subsequent calls without rebuilding the table. */
+    void SetRatio(double target_over_source) noexcept {
+        assert(!kernel_.empty() && std::isfinite(target_over_source) && target_over_source > 0.0);
+        ratio_ = target_over_source;
+        double const scale = std::min(1.0, ratio_);
+        radius_ = half_len_ / scale;
+        table_step_ = table_density_ * scale;
+    }
+
+    /** Resamples an independent buffer starting at input position zero. */
+    std::vector<float> Process(std::span<const float> x) const {
+        assert(!kernel_.empty());
+        std::vector<float> result;
+        double const length = static_cast<double>(x.size());
+        for (size_t n = 0; ; ++n) {
+            double const position = static_cast<double>(n) / ratio_;
+            if (position >= length)
+                break;
+
+            size_t const begin = static_cast<size_t>(std::max(0.0, std::ceil(position - radius_)));
+            size_t const end = static_cast<size_t>(std::min(length, std::floor(position + radius_) + 1.0));
+            double sum{};
+            double weight_sum{};
+            for (size_t i = begin; i < end; ++i) {
+                double const table_pos = std::min(std::abs(position - i) * table_step_,
+                                                  static_cast<double>(kernel_.size() - 2));
+                size_t const index = static_cast<size_t>(table_pos);
+                float const frac = static_cast<float>(table_pos - index);
+                float const weight = qwqdsp::Interpolation::Linear(kernel_[index], kernel_[index + 1], frac);
+                sum += weight * x[i];
                 weight_sum += weight;
             }
-            r.push_back(std::abs(weight_sum) > 1.0e-12f ? sum / weight_sum : 0.0f);
-            position += static_cast<double>(phase_inc_);
+            // Normalization also cancels the common gain factor of the stretched kernel.
+            result.push_back(std::abs(weight_sum) > 1.0e-12 ? static_cast<float>(sum / weight_sum) : 0.0f);
         }
-
-        return r;
+        return result;
     }
+
 private:
-    float phase_inc_{};
-    size_t oversample_plus1_{};
-    size_t kernel_len_{};
+    size_t half_len_{};
+    size_t table_density_{};
+    double ratio_{};
+    double radius_{};
+    double table_step_{};
     std::vector<float> kernel_;
 };
 } // namespace qwqdsp_multirate

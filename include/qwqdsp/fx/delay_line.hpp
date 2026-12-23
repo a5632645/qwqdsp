@@ -1,10 +1,15 @@
 #pragma once
 #include "../interpolation.hpp"
 #include "../window/kaiser.hpp"
+#include "minimax_sinc.hpp"
+#include "minimum_phase_sinc.hpp"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <concepts>
+#include <numbers>
+#include <type_traits>
 #include <vector>
 
 namespace qwqdsp_fx {
@@ -13,30 +18,80 @@ enum class DelayLineInterp {
     Lagrange3rd,
     PCHIP,
     Linear,
-    Kaiser5,
-    Kaiser9,
-    Kaiser21
+    /// Minimum delay is half the tap count before Push, one sample less after Push.
+    Sinc,
+    /// Causal anti-aliasing with additional frequency-dependent delay.
+    MinimumPhaseSinc
 };
 
-template <DelayLineInterp INTERPOLATION_TYPE = DelayLineInterp::Lagrange3rd>
+template <class WindowType>
+struct DelayLineSincKernel {
+    static constexpr size_t kTaps = 16;
+    static constexpr size_t kPhases = 128;
+    using Row = std::array<float, kTaps>;
+
+    static inline const auto kTable = [] {
+        std::array<Row, kPhases + 1> table{};
+        constexpr size_t kRadius = kTaps / 2;
+        constexpr size_t kCenter = kRadius * kPhases;
+        std::array<float, 2 * kCenter + 1> kernel{};
+        if constexpr (std::same_as<WindowType, qwqdsp_window::Kaiser>)
+            WindowType::Window(kernel, qwqdsp_window::Kaiser::Beta(60.0f), false);
+        else
+            WindowType::Window(kernel, false);
+        for (size_t phase = 0; phase <= kPhases; ++phase) {
+            auto& row = table[phase];
+            float sum{};
+            for (size_t i = 0; i < kTaps; ++i) {
+                size_t const index = i * kPhases + phase;
+                double const angle = std::numbers::pi * (static_cast<double>(index) - kCenter) / kPhases;
+                double const sinc = index == kCenter ? 1.0 : std::sin(angle) / angle;
+                row[i] = static_cast<float>(kernel[index] * sinc);
+                sum += row[i];
+            }
+            for (float& weight : row)
+                weight /= sum;
+        }
+        return table;
+    }();
+};
+
+/**
+ * For Sinc interpolation, Kernel supplies kTaps, kPhases and kTable[phase][tap].
+ * Row p reads from floor(position) + kTaps/2 backwards at fraction p/kPhases.
+ * Include the endpoint row at p = kPhases for linear interpolation.
+ * MinimumPhaseSinc uses a causal kLength-sample table at kDensity points per
+ * sample, padded with one leading and two trailing zeros.
+ */
+template <DelayLineInterp INTERPOLATION_TYPE = DelayLineInterp::Lagrange3rd,
+          class Kernel = std::conditional_t<INTERPOLATION_TYPE == DelayLineInterp::MinimumPhaseSinc,
+                                           MinimumPhaseSincKernel,
+                                           MinimaxSincKernel>>
 class DelayLine {
+    static constexpr bool kFractional = INTERPOLATION_TYPE == DelayLineInterp::Sinc;
+    static constexpr bool kCausal = INTERPOLATION_TYPE == DelayLineInterp::MinimumPhaseSinc;
 public:
-    void Init(float max_ms, float fs) {
+    void Init(float max_ms, float fs, float max_speed = 1.0f) {
         float d = max_ms * fs / 1000.0f;
-        size_t i = static_cast<size_t>(std::ceil(d) + 4.0f);
-        Init(i);
+        if constexpr (kCausal)
+            InitSamples(static_cast<size_t>(std::ceil(d)), max_speed);
+        else if constexpr (kFractional)
+            Init(static_cast<size_t>(std::ceil(d)) + Kernel::kTaps / 2 + 1);
+        else
+            Init(static_cast<size_t>(std::ceil(d)) + 4);
     }
 
     void Init(size_t max_samples) {
-        size_t a = 1;
-        while (a < max_samples) {
-            a *= 2;
-        }
-        if (buffer_.size() < a) {
-            buffer_.resize(a);
-        }
-        mask_ = a - 1;
-        Reset();
+        if constexpr (kCausal)
+            InitSamples(max_samples, 1.0f);
+        else
+            Resize(max_samples);
+    }
+
+    /** Reserve history for the largest absolute read speed, in input samples per output sample. */
+    void InitSamples(size_t max_delay, float max_speed) requires(kCausal) {
+        assert(std::isfinite(max_speed) && max_speed >= 0.0f);
+        Resize(max_delay + 1 + static_cast<size_t>(std::ceil(Kernel::kLength * std::max(1.0f, max_speed))));
     }
 
     void Reset() noexcept {
@@ -49,6 +104,7 @@ public:
         wpos_ &= mask_;
     }
 
+    /// MinimumPhaseSinc assumes unity speed when speed is omitted.
     float GetAfterPush(float delay_samples) noexcept {
         return Get(delay_samples + 1);
     }
@@ -65,54 +121,66 @@ public:
      */
     template <std::integral T>
     float GetBeforePush(T delay_samples) noexcept {
+        if constexpr (kCausal)
+            return Get(static_cast<float>(delay_samples));
         int rpos = wpos_ + buffer_.size() - delay_samples;
         int irpos = static_cast<int>(rpos) & mask_;
         return buffer_[irpos];
     }
 
-    template <class T, size_t N, size_t NSubSpan, double kSideLobe, double kWidthDiv>
-    struct KaiserInterpolator {
-        static constexpr size_t kN = N;
-        static constexpr size_t kNSubSpan = NSubSpan;
+    /** Signed read speed is 1 - (delay[n] - delay[n-1]). Delay excludes filter group delay. */
+    float GetBeforePush(float delay_samples, float speed) const noexcept requires(kCausal) {
+        return ReadCausal(delay_samples, speed);
+    }
 
-        static inline const std::array<T, (NSubSpan + 2) * N> kTable = [] {
-            std::array<T, N + (N - 1) * NSubSpan> coeffs{};
-            double const beta = qwqdsp_window::Kaiser::Beta(kSideLobe);
-            double const width = qwqdsp_window::Kaiser::MainLobeWidth(beta);
-            double const cutoff = std::numbers::pi - width / kWidthDiv;
+    float GetAfterPush(float delay_samples, float speed) const noexcept requires(kCausal) {
+        return ReadCausal(delay_samples + 1.0f, speed);
+    }
 
-            float const center = (static_cast<float>(coeffs.size()) - 1.0f) / 2.0f;
-            float const omega = cutoff / static_cast<float>(NSubSpan + 1);
-            for (size_t i = 0; i < coeffs.size(); ++i) {
-                float t = static_cast<float>(i) - center;
-                [[unlikely]]
-                if (t == 0.0f) {
-                    coeffs[i] = cutoff / std::numbers::pi_v<float>;
-                }
-                else {
-                    coeffs[i] =
-                        std::sin(omega * t) * static_cast<float>(NSubSpan + 1) / (std::numbers::pi_v<float> * t);
-                }
-            }
-
-            qwqdsp_window::Kaiser::ApplyWindow(coeffs, beta, false);
-
-            std::array<T, (NSubSpan + 2) * N> table{};
-            for (size_t i = 0; i < NSubSpan + 1; ++i) {
-                size_t const aa = i == 0 ? N : N - 1;
-                for (size_t j = 0; j < aa; ++j) {
-                    table[i * N + j] = coeffs[i + (NSubSpan + 1) * j];
-                }
-            }
-            for (size_t i = 0; i < N - 1; ++i) {
-                table[(NSubSpan + 1) * N + i] = table[i + 1];
-            }
-            return table;
-        }();
-    };
 private:
+    void Resize(size_t max_samples) {
+        size_t a = 1;
+        while (a < max_samples) {
+            a *= 2;
+        }
+        if (buffer_.size() < a) {
+            buffer_.resize(a);
+        }
+        mask_ = a - 1;
+        Reset();
+    }
+
+    float ReadCausal(float delay, float speed) const noexcept requires(kCausal) {
+        assert(std::isfinite(delay) && delay >= 1.0f && std::isfinite(speed));
+        double const stretch = std::max(1.0, std::abs(static_cast<double>(speed)));
+        double const length = Kernel::kLength * stretch;
+        if (delay + length > mask_ + 1) {
+            assert(false && "Reserve more history with InitSamples(max_delay, max_speed)");
+            return 0.0f;
+        }
+        size_t const first = static_cast<size_t>(std::ceil(delay));
+        double const offset = static_cast<double>(first) - delay;
+        double const step = Kernel::kDensity / stretch;
+        double sum{};
+        double gain{};
+        for (size_t i = 0; i + offset < length; ++i) {
+            double const pos = (i + offset) * step;
+            size_t const index = std::min(static_cast<size_t>(pos), Kernel::kLength * Kernel::kDensity - 1);
+            auto const* h = Kernel::kTable.data() + index;
+            // Lagrange3rd uses the first point as origin. The interval starts at h[1].
+            float const w = qwqdsp::Interpolation::Lagrange3rd(h[0], h[1], h[2], h[3],
+                                                               1.0f + static_cast<float>(pos - index));
+            sum += w * buffer_[(wpos_ - first - i) & mask_];
+            gain += w;
+        }
+        return static_cast<float>(sum / gain);
+    }
+
     float Get(float delay) noexcept {
-        if constexpr (INTERPOLATION_TYPE == DelayLineInterp::None) {
+        if constexpr (kCausal) {
+            return ReadCausal(delay, 1.0f);
+        }
+        else if constexpr (INTERPOLATION_TYPE == DelayLineInterp::None) {
             float rpos = wpos_ + buffer_.size() - delay;
             int irpos = static_cast<int>(std::round(rpos)) & mask_;
             return buffer_[irpos];
@@ -136,66 +204,19 @@ private:
                 return qwqdsp::Interpolation::PCHIP(buffer_[iprev1], buffer_[irpos], buffer_[inext1], buffer_[inext2],
                                                     t);
             }
-            else if constexpr (INTERPOLATION_TYPE == DelayLineInterp::Kaiser5) {
-                static KaiserInterpolator<float, 5, 127, 70.0, 1.8> table;
-                float const phase = rpos;
-                size_t const center = static_cast<size_t>(phase);
-                float const frac = phase - std::floor(phase);
-                float const span_idx = frac * (table.kNSubSpan + 1);
-                size_t const lower = static_cast<size_t>(span_idx);
-                size_t higher = lower + 1;
-                float const span_frac = span_idx - lower;
-
-                size_t const xbeing = center + (table.kN - 1) / 2;
+            else if constexpr (kFractional) {
+                using Sinc = Kernel;
+                static_assert(Sinc::kTaps > 0 && Sinc::kTaps % 2 == 0 && Sinc::kPhases > 0);
+                float const phase = t * Sinc::kPhases;
+                size_t const lower = static_cast<size_t>(phase);
+                float const frac = phase - lower;
+                auto const& a = Sinc::kTable[lower];
+                auto const& b = Sinc::kTable[lower + 1];
+                size_t const start = irpos + Sinc::kTaps / 2;
                 float sum{};
-                for (size_t i = 0; i < table.kN; ++i) {
-                    size_t const xpos = (xbeing - i) & mask_;
-                    float const coeff0 = table.kTable[lower * table.kN + i];
-                    float const coeff1 = table.kTable[higher * table.kN + i];
-                    float const coeff = qwqdsp::Interpolation::Linear(coeff0, coeff1, span_frac);
-                    sum += coeff * buffer_[xpos];
-                }
-                return sum;
-            }
-            else if constexpr (INTERPOLATION_TYPE == DelayLineInterp::Kaiser9) {
-                static KaiserInterpolator<float, 9, 127, 60.0, 1.8> table;
-                float const phase = rpos;
-                size_t const center = static_cast<size_t>(phase);
-                float const frac = phase - std::floor(phase);
-                float const span_idx = frac * (table.kNSubSpan + 1);
-                size_t const lower = static_cast<size_t>(span_idx);
-                size_t higher = lower + 1;
-                float const span_frac = span_idx - lower;
-
-                size_t const xbeing = center + (table.kN - 1) / 2;
-                float sum{};
-                for (size_t i = 0; i < table.kN; ++i) {
-                    size_t const xpos = (xbeing - i) & mask_;
-                    float const coeff0 = table.kTable[lower * table.kN + i];
-                    float const coeff1 = table.kTable[higher * table.kN + i];
-                    float const coeff = qwqdsp::Interpolation::Linear(coeff0, coeff1, span_frac);
-                    sum += coeff * buffer_[xpos];
-                }
-                return sum;
-            }
-            else if constexpr (INTERPOLATION_TYPE == DelayLineInterp::Kaiser21) {
-                static KaiserInterpolator<float, 21, 127, 60.0, 2.0> table;
-                float const phase = rpos;
-                size_t const center = static_cast<size_t>(phase);
-                float const frac = phase - std::floor(phase);
-                float const span_idx = frac * (table.kNSubSpan + 1);
-                size_t const lower = static_cast<size_t>(span_idx);
-                size_t higher = lower + 1;
-                float const span_frac = span_idx - lower;
-
-                size_t const xbeing = center + (table.kN - 1) / 2;
-                float sum{};
-                for (size_t i = 0; i < table.kN; ++i) {
-                    size_t const xpos = (xbeing - i) & mask_;
-                    float const coeff0 = table.kTable[lower * table.kN + i];
-                    float const coeff1 = table.kTable[higher * table.kN + i];
-                    float const coeff = qwqdsp::Interpolation::Linear(coeff0, coeff1, span_frac);
-                    sum += coeff * buffer_[xpos];
+                for (size_t i = 0; i < Sinc::kTaps; ++i) {
+                    float const weight = qwqdsp::Interpolation::Linear(a[i], b[i], frac);
+                    sum += weight * buffer_[(start - i) & mask_];
                 }
                 return sum;
             }
