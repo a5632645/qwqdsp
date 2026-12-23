@@ -33,6 +33,7 @@ add_qwqdsp_test(pitch_algorithms pitch/pitch_algorithms.cpp)
 add_qwqdsp_test(fft spectral/fft.cpp)
 add_qwqdsp_test(fft_interpolation spectral/fft_interpolation.cpp)
 add_qwqdsp_test(ifft_random_phase spectral/ifft_random_phase.cpp)
+add_qwqdsp_test(dct spectral/dct.cpp)
 
 add_qwqdsp_test(dsf synth/dsf.cpp)
 
