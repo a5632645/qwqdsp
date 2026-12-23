@@ -5,7 +5,6 @@
 # ------------------------------------------------------------
 
 # ----- Audio FX -----
-add_qwqdsp_example(auto_notch audiofx/auto_notch.cpp)
 add_qwqdsp_example(conv_feedback audiofx/conv_feedback.cpp)
 add_qwqdsp_example(conv_feedback2 audiofx/conv_feedback2.cpp)
 add_qwqdsp_example(freq_shifter audiofx/freq_shifter.cpp)
@@ -40,7 +39,6 @@ add_qwqdsp_example(pmpm-vs-pyin pitch/pmpm_vs_pyin.cpp)
 add_qwqdsp_example(pyin-vis pitch/pyin_vis.cpp EXTRA_LIBS qwqdsp_support_stb_image)
 
 # ----- Spectral -----
-add_qwqdsp_example(dft_filter_bank spectral/dft_filter_bank.cpp)
 add_qwqdsp_example(fold spectral/fold.cpp)
 
 # ----- Adaptive -----
