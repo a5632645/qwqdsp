@@ -3,6 +3,7 @@
 #include "blackman_harris.hpp"
 #include "blackman_harris_3term.hpp"
 #include "blackman_nuttall.hpp"
+#include "dolph_chebyshev.hpp"
 #include "hamming.hpp"
 #include "hann.hpp"
 #include "helper.hpp"
