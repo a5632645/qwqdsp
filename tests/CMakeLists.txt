@@ -39,6 +39,7 @@ add_qwqdsp_test(dct spectral/dct.cpp)
 
 add_qwqdsp_test(dsf synth/dsf.cpp)
 add_qwqdsp_test(vic_sine_osc oscillator/vic_sine_osc.cpp)
+add_qwqdsp_test(table_sine oscillator/table_sine.cpp)
 
 add_qwqdsp_test(minimax_sine minimax_sine_test.cpp)
 add_qwqdsp_test(polymath polymath_test.cpp)

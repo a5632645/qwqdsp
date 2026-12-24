@@ -13,6 +13,7 @@
 #include "polyblep_sync.hpp"
 #include "raw_oscillor.hpp"
 #include "smooth_noise.hpp"
+#include "table_sine.hpp"
 #include "table_sine_v2.hpp"
 #include "table_sine_v3.hpp"
 #include "vic_sine_osc.hpp"

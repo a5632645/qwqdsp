@@ -177,7 +177,7 @@ private:
         }
         else {
             size_t max_n = (std::numbers::pi_v<float> - w0_) / w_;
-            size_t newn = std::min(max_n, set_n_);
+            size_t newn = std::min<size_t>(max_n, set_n_);
             if (n_ != newn) {
                 n_ = newn;
                 UpdateA();
