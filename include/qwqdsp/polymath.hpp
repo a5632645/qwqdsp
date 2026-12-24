@@ -45,66 +45,42 @@ static inline float Triangle(float x) noexcept {
 // waveshapers
 // ----------------------------------------
 // -------------------- tanh --------------------
-/**
- * 12.071x cycle
- * @ref https://math.stackexchange.com/questions/107292/rapid-approximation-of-tanhx
- * @param x [-5,+5] have a error less than -80dB
- */
-static inline constexpr float TanhSlow(float x) noexcept {
-    float x2 = x * x;
-    float a = x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2)));
-    float b = 135135.0f + x2 * (62370.0f + x2 * (3150.0f + x2 * 28.0f));
-    return a / b;
-}
-
-/**
- * 7.757x cycle
- * @ref https://math.stackexchange.com/questions/107292/rapid-approximation-of-tanhx
- * @param x [-1,+1] have a error less than -70dB
- */
-static inline constexpr float TanhFastest(float x) noexcept {
-    float x2 = x * x;
-    return x / (1 + x2 / (3 + x2 * 0.2f));
-}
-
-/**
- * 10.918x cycle
- * @ref https://math.stackexchange.com/questions/107292/rapid-approximation-of-tanhx
- * @param x [-5.5,+5.5] have a error less than -70dB
- */
+/// C2 soft clipper with unit slope at zero and saturation at +/-3.
 static inline constexpr float TanhFast(float x) noexcept {
-    float x2 = x * x;
-    float x4 = x2 * x2;
-    float x6 = x4 * x2;
-    float up = x * (10 + x2) * (60 + x2);
-    float down = 600 + 270 * x2 + 11 * x4 + x6 / 24;
-    return up / down;
+    x = std::clamp(x, -3.0f, 3.0f);
+    float const z = x * x;
+    return x * (27.0f + z) / (27.0f + 9.0f * z);
+}
+
+/// C2 rational tanh approximation with about 2.11e-4 peak absolute error.
+static inline constexpr float Tanh(float x) noexcept {
+    constexpr float kLimit = 5.08335828f;
+    x = std::clamp(x, -kLimit, kLimit);
+    float const z = x * x;
+    float const numerator = 1.0f + z * (0.097998778f + z * 0.00055216839f);
+    float const denominator = 1.0f + z * (0.430498677f + z * 0.011540656f);
+    return x * numerator / denominator;
+}
+
+/// C3 soft clipper obtained by integrating (1 - (x / limit)^2)^3.
+static inline constexpr float PolySaturate(float x) noexcept {
+    constexpr float kLimit = 35.0f / 16.0f;
+    x = std::clamp(x, -kLimit, kLimit);
+    float const t = x * (1.0f / kLimit);
+    float const z = t * t;
+    return x * (1.0f + z * (-1.0f + z * (0.6f - z * (1.0f / 7.0f))));
 }
 
 // -------------------- arctan --------------------
 /**
- * 8.122x cycle -Ofast, slower than Pade -O2
+ * @brief Arctangent approximation with unit slope at zero.
  * @ref https://math.stackexchange.com/questions/490652/about-a-function-approximating-the-arctanx
- * @param x a peak -40dB erro at 3.1
+ * @return Approximate angle in radians.
  */
 static inline float ArctanFast(float x) noexcept {
     constexpr float m = 16 / std::numbers::pi_v<float>;
     constexpr float m2 = m * m;
     return 8 * x / (3 + std::sqrt(25 + m2 * x * x));
-}
-
-/**
- * 9.064x cycle
- * @ref https://pmc.ncbi.nlm.nih.gov/articles/PMC5285437/
- * @param x [-1,1] have a error less than -59dB
- * @note 这个函数不是发散而是有界的,inf趋近于0
- *       最大值 (2.64575, 1.1024)
- */
-static inline constexpr float ArctanPade(float x) noexcept {
-    float x2 = x * x;
-    float x3 = x2 * x;
-    float x4 = x2 * x2;
-    return (55 * x3 + 105 * x) / (9 * x4 + 90 * x2 + 105);
 }
 
 static inline float ParabolaWaveshape(float x) noexcept {
