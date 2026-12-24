@@ -32,6 +32,8 @@ add_qwqdsp_example(velvet_noise audiofx/reverb/velvet_noise.cpp)
 add_qwqdsp_example(any_hilbert filter/any_hilbert.cpp)
 add_qwqdsp_example(lp2bp_noise filter/lp2bp/noise.cpp)
 
+add_qwqdsp_example(single_sine oscillator/single_sine.cpp)
+
 # ----- Pitch -----
 add_qwqdsp_example(vad pitch/vad.cpp)
 add_qwqdsp_example(pitch_osc pitch/pitch_osc.cpp)

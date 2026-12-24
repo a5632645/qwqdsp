@@ -20,16 +20,16 @@ static inline constexpr T SinParabola(T x) noexcept {
 }
 
 /**
- * @brief poly sin approximate from reaktor, -110dB 3rd harmonic
+ * @brief poly sin approximate from minimax_sine::7. -125.83dB at 7th harmonic
  * @note x from 0.5 is sin, 0 is cos
  * @param x [0.0, 1.0]
  */
 static inline constexpr float SinReaktor(float x) noexcept {
-    x = 2 * std::abs(x - 0.5f) - 0.5f;
+    x = std::abs(x - 0.5f) - 0.25f;
     float const x2 = x * x;
-    float u = -0.540347434104161f * x2 + 2.535656174488765f;
-    u = u * x2 - 5.166512943349853f;
-    u = u * x2 + 3.141592653589793f;
+    float u = -71.47469428207048f * x2 + 81.39535863002158f;
+    u = u * x2 - 41.33894249844385f;
+    u = u * x2 + 6.283179406633833f;
     return u * x;
 }
 
