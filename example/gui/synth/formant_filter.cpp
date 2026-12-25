@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <span>
 
@@ -16,9 +15,7 @@
 
 static qwqdsp_filter::LatticeBiquad filters[5];
 static std::array<float, 5> gains{};
-static qwqdsp_oscillator::DSF<> dsf;
-static std::atomic<float> dsf_base{0.01f}, dsf_spacing{0.01f}, dsf_factor{0.9f};
-static std::atomic<uint32_t> dsf_count{256};
+static qwqdsp_oscillator::DSFClassic<13> dsf;
 static float output_gain{1.0f};
 static float q_{10.0f};
 static float formant_x_{};
@@ -36,11 +33,9 @@ static void AudioInputCallback(void* _buffer, unsigned int frames) {
         float r;
     };
     std::span buffer{reinterpret_cast<T*>(_buffer), frames};
-    dsf.SetOmega(dsf_base.load(), dsf_spacing.load());
-    dsf.SetN(dsf_count.load());
-    dsf.SetAmpGain(dsf_factor.load());
+    float const dsf_gain = dsf.NormalizeGain();
     for (auto& s : buffer) {
-        auto x = dsf.TickReal() * output_gain;
+        auto x = dsf.Tick().real() * dsf_gain * output_gain;
         float sum = 0.0f;
         for (size_t i = 0; i < 5; ++i) {
             sum += filters[i].Tick(x) * gains[i];
@@ -97,8 +92,6 @@ int main(void) {
     InitAudioDevice();
     SetAudioStreamBufferSizeDefault(512);
     AudioStream stream = LoadAudioStream(48000, 32, 2);
-    dsf.SetNormalization(decltype(dsf)::Normalization::Peak);
-    dsf.SetSmoothBandlimit(true);
     SetAudioStreamCallback(stream, AudioInputCallback);
     PlayAudioStream(stream);
     
@@ -120,7 +113,7 @@ int main(void) {
 
     Knob w0;
     w0.on_value_change = [](float v) {
-        dsf_base = v;
+        dsf.SetW0(v);
     };
     w0.set_bound(dsf_bound);
     w0.set_range(0.0f, 1.0f, 0.001f, 0.01f);
@@ -129,7 +122,7 @@ int main(void) {
     w0.set_title("w0");
     Knob w;
     w.on_value_change = [](float v) {
-        dsf_spacing = v;
+        dsf.SetWSpace(v);
     };
     dsf_bound.y += dsf_bound.height;
     w.set_bound(dsf_bound);
@@ -139,7 +132,7 @@ int main(void) {
     w.set_title("w");
     Knob N;
     N.on_value_change = [](float v) {
-        dsf_count = static_cast<uint32_t>(v);
+        dsf.SetN(v);
     };
     dsf_bound.y += dsf_bound.height;
     N.set_bound(dsf_bound);
@@ -149,7 +142,7 @@ int main(void) {
     N.set_title("n");
     Knob amp;
     amp.on_value_change = [](float v) {
-        dsf_factor = v;
+        dsf.SetAmpFactor(v);
     };
     dsf_bound.y += dsf_bound.height;
     amp.set_bound(dsf_bound);
