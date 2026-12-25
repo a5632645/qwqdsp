@@ -8,12 +8,12 @@
 
 #include "qwqdsp/convert.hpp"
 #include "qwqdsp/filter/formant.hpp"
-#include "qwqdsp/filter/biquad.hpp"
-#include "qwqdsp/filter/lattice_biquad.hpp"
-#include "qwqdsp/filter/rbj.hpp"
+#include "qwqdsp/filter/bilinear_svf_design.hpp"
+#include "qwqdsp/filter/cytomic_svf.hpp"
 #include "qwqdsp/oscillator/dsf.hpp"
 
-static qwqdsp_filter::LatticeBiquad filters[5];
+static std::array<qwqdsp_filter::CytomicSvf<2>, 5> filters;
+static std::array<qwqdsp_filter::CytomicSvf<2>::Coeffs, 5> filter_coeffs{};
 static std::array<float, 5> gains{};
 static qwqdsp_oscillator::DSFClassic<13> dsf;
 static float output_gain{1.0f};
@@ -38,7 +38,7 @@ static void AudioInputCallback(void* _buffer, unsigned int frames) {
         auto x = dsf.Tick().real() * dsf_gain * output_gain;
         float sum = 0.0f;
         for (size_t i = 0; i < 5; ++i) {
-            sum += filters[i].Tick(x) * gains[i];
+            sum += filters[i].Tick(x, filter_coeffs[i]) * gains[i];
         }
         s.l = sum;
         s.r = sum;
@@ -53,7 +53,7 @@ static void UpdateFilters() {
     float freq_scale = std::exp2(formant_shift_ / 12.0f);
 
     auto& table = qwqdsp_filter::Formant::kFormants;
-    qwqdsp_filter::RBJ design;
+    qwqdsp_filter::BilinearSvfDesign design;
     for (size_t i = 0; i < 5; ++i) {
         size_t nowx = xidx;
         size_t nextx = std::min(nowx + 1, 4ull);
@@ -78,10 +78,10 @@ static void UpdateFilters() {
         float bw = std::lerp(bw0, bw1, fracy);
 
 
-        design.Bandpass(
+        auto const params = design.Bandpass(
             qwqdsp::convert::Freq2W(freq * freq_scale, kFs),
             q_);
-        filters[i].Set(design.b0, design.b1, design.b2, design.a1, design.a2);
+        filter_coeffs[i] = qwqdsp_filter::CytomicSvf<2>::Prepare(params);
         gains[i] = std::pow(10.0f, db / 20.0f);
     }
 }
