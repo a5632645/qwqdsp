@@ -1,13 +1,14 @@
 #pragma once
 #include "../misc/integrator.hpp"
-#include "table_sine_v3.hpp"
+#include "dsf.hpp"
 
 namespace qwqdsp_oscillator {
+/** Band-limited impulse trains and their integrated waveforms. */
 class Blit {
 public:
     float Sine() noexcept {
         phase_ += phase_inc_;
-        return table_.Sine(phase_);
+        return Table::Sine(phase_);
     }
 
     float Impluse() noexcept {
@@ -41,92 +42,67 @@ public:
      * @param w [0, pi]
      */
     void SetW(float w) noexcept {
-        w_ = w;
-        phase_inc_ = table_.Omega2PhaseInc(w);
-
-        max_saw_n_ = static_cast<uint32_t>(std::floor(std::numbers::pi_v<float> / w));
-        max_odd_n_ = static_cast<uint32_t>(std::floor((std::numbers::pi_v<float> / w - 1) / 2));
-        UpdateN();
-        UpdateA();
-        // 后面的准确值是 1/pi
-        saw_g_ = saw_inte_.Gain(w) * 0.3;
+        phase_inc_ = Table::Omega2PhaseInc(w);
+        UpdateSpectrum();
+        saw_g_ = saw_inte_.Gain(w) * 0.3f;
         square_g_ = square_inte_.Gain(w);
+        if (!std::isfinite(square_g_))
+            saw_g_ = square_g_ = 0;
     }
 
-    /**
-     * @param a (0, 1)
-     * @note 如果你使用float,在默认参数下最好不要超过0.9
-     */
+    /** @param a Ratio between successive included partials, clamped to [0, 1]. */
     void SetAmp(float a) noexcept {
-        amp_ = a;
-        UpdateA();
+        saw_.radius = odd_.radius = std::clamp(a, 0.0f, 1.0f);
+        UpdateSpectrum();
     }
 
+    /** @param n Maximum partial count, including the fundamental. */
     void SetNLimit(uint32_t n) noexcept {
-        n_limit_ = n;
-        UpdateN();
-        UpdateA();
+        n_limit_ = std::max(n, uint32_t{1});
+        UpdateSpectrum();
     }
+
 private:
-    void UpdateA() noexcept {
-        saw_a0_ = std::pow(amp_, 1.0 / (saw_n_ + 1.0));
-        saw_blit_g_ = (1.0 - saw_a0_) / (saw_a0_ * (1.0 - amp_));
+    using Table = TableSine<float, 13, CubicInterpolation>;
 
-        odd_a0_ = std::pow(amp_, 1.0 / (odd_n_ + 1.0));
-        odd_blit_g_ = (1.0 - odd_a0_) / (odd_a0_ * (1.0 - amp_));
+    void UpdateSpectrum() noexcept {
+        saw_n_ = odd_n_ = n_limit_;
+        if (phase_inc_ != 0) {
+            uint32_t const harmonics = 0x80000000u / phase_inc_;
+            saw_n_ = std::min(n_limit_, harmonics);
+            odd_n_ = std::min(n_limit_, (harmonics + 1) / 2);
+        }
+        saw_.Update(saw_n_);
+        odd_.Update(odd_n_);
+        saw_blit_g_ = saw_.Gain(saw_n_);
+        odd_blit_g_ = odd_.Gain(odd_n_);
     }
 
-    void UpdateN() noexcept {
-        saw_n_ = std::min(n_limit_, max_saw_n_);
-        odd_n_ = std::min(n_limit_, max_odd_n_);
-    }
-
-    // 原始公式sum a0^k * cos(wk), k from 0 to n,但是移除了k=0
     float TickRaw() noexcept {
         phase_ += phase_inc_;
-
-        float const up = -saw_a0_ * table_.Cosine(phase_) + 1.0
-                       + amp_ * (saw_a0_ * table_.Cosine(phase_ * saw_n_) - table_.Cosine(phase_ * (saw_n_ + 1)));
-        float const down = 1.0 + saw_a0_ * saw_a0_ - 2.0 * saw_a0_ * table_.Cosine(phase_);
-        return up / down - 1.0;
+        return (Table::GetCpx(phase_) * saw_.Sum<Table>(phase_, saw_n_)).real();
     }
 
-    // sum a0^k * cos(w + 2kw), k from 0 to n
     float TickRawOdd() noexcept {
         phase_ += phase_inc_;
-        float const up = -odd_a0_ * table_.Cosine(phase_) + table_.Cosine(phase_)
-                       + amp_
-                             * (odd_a0_ * table_.Cosine(phase_ + phase_ * 2 * odd_n_)
-                                - table_.Cosine(phase_ + 2 * phase_ * (odd_n_ + 1)));
-        float const down = 1.0 + odd_a0_ * odd_a0_ - 2.0 * odd_a0_ * table_.Cosine(phase_ * 2);
-        return up / down;
+        return (Table::GetCpx(phase_) * odd_.Sum<Table>(2 * phase_, odd_n_)).real();
     }
 
-    // blit
-    TableSineV3<float> table_;
-    float w_{};
     uint32_t phase_inc_{};
     uint32_t phase_{};
-    float amp_{};
     uint32_t n_limit_{1};
 
-    // saw
-    float saw_blit_g_{};
-    float saw_a0_{};
+    dsf_detail::Geometric saw_{};
+    float saw_blit_g_{1};
     uint32_t saw_n_{1};
-    uint32_t max_saw_n_{1};
     float saw_g_{};
     qwqdsp_misc::IntegratorTrapezoidalLeak<float> saw_inte_;
 
-    // sqaure
-    float odd_blit_g_{};
-    float odd_a0_{};
+    dsf_detail::Geometric odd_{};
+    float odd_blit_g_{1};
     uint32_t odd_n_{1};
-    uint32_t max_odd_n_{1};
     float square_g_{};
     qwqdsp_misc::IntegratorTrapezoidalLeak<float> square_inte_;
-
-    // triangle
     qwqdsp_misc::IntegratorTrapezoidalLeak<float> triangle_inte_;
 };
 } // namespace qwqdsp_oscillator

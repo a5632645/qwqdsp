@@ -1,77 +1,57 @@
 #pragma once
 #include "../misc/integrator.hpp"
-#include "table_sine_v3.hpp"
-#include <complex>
+#include "dsf.hpp"
 
 namespace qwqdsp_oscillator {
+/** PWM impulse train with harmonic weights a^(k-1) sin(k pi width), k >= 1. */
 class BlitPWM {
 public:
+    /** Return the peak-normalized impulse train. */
     float Impluse() noexcept {
-        return TickOdd() * g_;
+        auto const sample = spectrum_.Tick();
+        return width_gain_ == 0 ? 0 : sample.imag() * spectrum_.NormalizeGain();
     }
 
     float PWM() noexcept {
-        return pwm_g_ * pwm_inte_.Tick(TickOdd());
+        return pwm_g_ * pwm_inte_.Tick(width_gain_ * spectrum_.Tick().imag());
     }
 
+    /** @param w Fundamental frequency in radians per sample, in [0, pi]. */
     void SetW(float w) noexcept {
-        v_inc_ = table_.Omega2PhaseInc(w);
-        float const n_max = (std::numbers::pi_v<float> / w);
-        max_n_ = static_cast<uint32_t>(std::floor(n_max));
-        UpdateN();
-        UpdateA();
+        spectrum_.SetW0(w);
+        spectrum_.SetWSpace(w);
         pwm_g_ = pwm_inte_.Gain(w);
+        if (!std::isfinite(pwm_g_))
+            pwm_g_ = 0;
     }
 
+    /** @param amp Geometric decay ratio before PWM weighting, clamped to [0, 1]. */
     void SetAmp(float amp) noexcept {
-        a_ = amp;
-        UpdateA();
+        spectrum_.SetAmpFactor(amp);
     }
 
+    /** @param width Pulse duty cycle in [0, 1]. */
     void SetPWM(float width) noexcept {
-        phase_ = width * std::numbers::pi_v<float>;
-        cp_a0_ = std::polar(a0_, phase_);
-        cp_a_ = std::polar(a_, phase_ * (n_ + 1.0f));
+        width = std::clamp(width, 0.0f, 1.0f);
+        double const angle = width * std::numbers::pi;
+        spectrum_.SetPoleAngle(static_cast<float>(angle));
+        // The two-pole response already divides each weight by sin(angle).
+        width_gain_ = width == 1 ? 0 : static_cast<float>(std::sin(angle));
     }
 
+    /** @param n Maximum harmonic count, including the fundamental. */
     void SetNLimit(uint32_t n) noexcept {
-        n_limit_ = n;
-        UpdateN();
-        UpdateA();
+        spectrum_.SetN(n);
     }
+
+    /** Cache the numerical peak search before rendering an impulse block. */
+    void PrepareImpulse() const noexcept {
+        spectrum_.NormalizeGain();
+    }
+
 private:
-    void UpdateA() noexcept {
-        a0_ = std::pow(a_, 1.0 / (n_ + 1.0));
-        g_ = (1.0 - a0_) / (1.0 - a_);
-        cp_a0_ = std::polar(a0_, phase_);
-        cp_a_ = std::polar(a_, phase_ * (n_ + 1.0f));
-    }
-
-    void UpdateN() noexcept {
-        n_ = std::min(n_limit_, max_n_);
-    }
-
-    float TickOdd() noexcept {
-        v_phase_ += v_inc_;
-        auto const up = cp_a0_ * table_.Sine(v_phase_)
-                      + cp_a_ * (cp_a0_ * table_.Sine(n_ * v_phase_) - table_.Sine((n_ + 1) * v_phase_));
-        auto const down = 1.0f + cp_a0_ * cp_a0_ - 2.0f * cp_a0_ * table_.Cosine(v_phase_);
-        return std::imag(up / down);
-    }
-
-    TableSineV3<float> table_;
-    uint32_t v_inc_{};
-    uint32_t v_phase_{};
-    uint32_t n_{1};
-    uint32_t n_limit_{1};
-    uint32_t max_n_{1};
-    float a0_{};
-    float a_{};
-    std::complex<float> cp_a0_{};
-    std::complex<float> cp_a_{};
-    float g_{};
-    float phase_{};
-
+    DSFTwoPole<> spectrum_;
+    float width_gain_{};
     qwqdsp_misc::IntegratorTrapezoidalLeak<float> pwm_inte_;
     float pwm_g_{};
 };
