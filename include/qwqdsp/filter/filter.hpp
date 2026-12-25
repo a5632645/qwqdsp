@@ -9,7 +9,6 @@
 #include "iir_design.hpp"
 #include "iir_design_extra.hpp"
 #include "iir_hilbert.hpp"
-#include "iir_hilbert4.hpp"
 #include "int_delay.hpp"
 #include "lattice.hpp"
 #include "linkwitz_riley.hpp"

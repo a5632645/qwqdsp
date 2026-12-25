@@ -1,6 +1,5 @@
 #pragma once
 #include "adaptive/adaptive.hpp"
-#include "adsr_envelope.hpp"
 #include "algebraic_waveshaper.hpp"
 #include "convert.hpp"
 #include "extension_marcos.hpp"
