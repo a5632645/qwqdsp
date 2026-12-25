@@ -21,7 +21,7 @@ public:
 
     float Sawtooth() noexcept {
         float const it = TickRaw() * saw_g_;
-        return saw_inte_.Tick(it * 2.0);
+        return saw_inte_.Tick(it);
     }
 
     float Sqaure() noexcept {
@@ -31,7 +31,7 @@ public:
 
     float Triangle() noexcept {
         float const it = TickRawOdd() * square_g_;
-        float const square = square_inte_.Tick(it) * square_g_;
+        float const square = square_inte_.Tick(it) * triangle_g_;
         return triangle_inte_.Tick(square);
     }
 
@@ -44,10 +44,11 @@ public:
     void SetW(float w) noexcept {
         phase_inc_ = Table::Omega2PhaseInc(w);
         UpdateSpectrum();
-        saw_g_ = saw_inte_.Gain(w) * 0.3f;
-        square_g_ = square_inte_.Gain(w);
-        if (!std::isfinite(square_g_))
-            saw_g_ = square_g_ = 0;
+        // Match the fundamental amplitudes of unit-peak bipolar waveforms.
+        constexpr float kTwoOverPi = 2 * std::numbers::inv_pi_v<float>;
+        saw_g_ = saw_inte_.InverseGain(w) * kTwoOverPi;
+        square_g_ = 2 * saw_g_;
+        triangle_g_ = triangle_inte_.InverseGain(w) * kTwoOverPi;
     }
 
     /** @param a Ratio between successive included partials, clamped to [0, 1]. */
@@ -96,13 +97,14 @@ private:
     float saw_blit_g_{1};
     uint32_t saw_n_{1};
     float saw_g_{};
-    qwqdsp_misc::IntegratorTrapezoidalLeak<float> saw_inte_;
+    qwqdsp_misc::LeakyIntegrator<float> saw_inte_;
 
     dsf_detail::Geometric odd_{};
     float odd_blit_g_{1};
     uint32_t odd_n_{1};
     float square_g_{};
-    qwqdsp_misc::IntegratorTrapezoidalLeak<float> square_inte_;
-    qwqdsp_misc::IntegratorTrapezoidalLeak<float> triangle_inte_;
+    float triangle_g_{};
+    qwqdsp_misc::LeakyIntegrator<float> square_inte_;
+    qwqdsp_misc::LeakyIntegrator<float> triangle_inte_;
 };
 } // namespace qwqdsp_oscillator

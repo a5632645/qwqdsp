@@ -116,6 +116,32 @@ void CheckPeak(Osc osc, std::string_view name) {
     verify();
 }
 
+void CheckBlitIntegration() {
+    using namespace qwqdsp_oscillator;
+    constexpr double kPi = std::numbers::pi;
+    for (int period : {8, 128, 2048}) {
+        double const w = 2 * kPi / period;
+        auto check = [=](auto osc, auto tick, double expected, std::string_view name) {
+            osc.SetNLimit(1);
+            osc.SetW(static_cast<float>(w));
+            // Let both stages settle before measuring one period.
+            for (int i = 0; i < 8192; ++i)
+                (osc.*tick)();
+            std::complex<double> fundamental{};
+            for (int i = 0; i < period; ++i)
+                fundamental += std::polar(1., w * i) * double((osc.*tick)());
+            double const amplitude = 2 * std::abs(fundamental) / period;
+            Check(std::abs(amplitude - expected) < 1e-4, name, amplitude, expected);
+        };
+        check(Blit{}, &Blit::Sawtooth, 2 / kPi, "Saw fundamental");
+        check(Blit{}, &Blit::Sqaure, 4 / kPi, "Square fundamental");
+        check(Blit{}, &Blit::Triangle, 8 / (kPi * kPi), "Triangle fundamental");
+        BlitPWM pwm;
+        pwm.SetPWM(0.25f);
+        check(pwm, &BlitPWM::PWM, 4 * std::sin(kPi / 4) / kPi, "PWM fundamental");
+    }
+}
+
 void CheckBlitDecay() {
     using namespace qwqdsp_oscillator;
     constexpr float kW = std::numbers::pi_v<float> / 64;
@@ -240,6 +266,7 @@ void CheckFiniteSpectra() {
 
 int main() {
     CheckBlitDecay();
+    CheckBlitIntegration();
     CheckFiniteSpectra();
     CheckPeak(qwqdsp_oscillator::DSFClassic<>{}, "Classic peak");
     CheckPeak(qwqdsp_oscillator::DSFDampedCos<>{}, "DampedCos peak");

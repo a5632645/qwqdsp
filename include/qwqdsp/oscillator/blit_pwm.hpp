@@ -20,9 +20,7 @@ public:
     void SetW(float w) noexcept {
         spectrum_.SetW0(w);
         spectrum_.SetWSpace(w);
-        pwm_g_ = pwm_inte_.Gain(w);
-        if (!std::isfinite(pwm_g_))
-            pwm_g_ = 0;
+        pwm_g_ = pwm_inte_.InverseGain(w) * (4 * std::numbers::inv_pi_v<float>);
     }
 
     /** @param amp Geometric decay ratio before PWM weighting, clamped to [0, 1]. */
@@ -52,7 +50,7 @@ public:
 private:
     DSFTwoPole<> spectrum_;
     float width_gain_{};
-    qwqdsp_misc::IntegratorTrapezoidalLeak<float> pwm_inte_;
+    qwqdsp_misc::LeakyIntegrator<float> pwm_inte_;
     float pwm_g_{};
 };
 } // namespace qwqdsp_oscillator
