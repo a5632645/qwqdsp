@@ -202,6 +202,116 @@ private:
     float k_{};
 };
 
+class NaiveCytomicSallenKey {
+public:
+    struct Output {
+        float lp2, bp2, hp2;
+    };
+
+    void Set(float w, float k) noexcept {
+        auto const params = detail::DesignMatchedSvf2(w, 1.0 - 0.5 * k, 2.0f, true);
+        double const g = params.g;
+        double const h = 1 + g;
+        double const feedback = 2 * (1 - params.zeta_z);
+        double const d = 1 / (h * h - g * feedback);
+        a1_ = float(feedback * d);
+        a2_ = float(h * d);
+        a3_ = float(g * h * d);
+        a4_ = float(1 / h);
+        a5_ = float(g / h);
+        feedback_ = float(feedback);
+
+        auto mix = [&](double lp, double bp, double hp) {
+            auto const m = detail::MatchedSvf2Mix(params, lp, bp, hp);
+            return std::array<float, 3>{float(m[0]), float(m[1]), float(m[2])};
+        };
+        mix_lp_ = mix(1, 0, 0);
+        mix_bp_ = mix(0, 1, 0);
+        mix_hp_ = mix(0, 0, 1);
+    }
+
+    Output Tick(float x) noexcept {
+        // Predict the feedback node with Cytomic's linear zero-delay solve.
+        float const linear_v1 = a1_ * s2_ + a2_ * s1_ + a3_ * x;
+        float const linear_v2 = a4_ * s2_ + a5_ * linear_v1;
+
+        // Saturate the return signal once, then recompute both nodes.
+        float const feedback = feedback_ * Nonlinear(linear_v2);
+        float const v1 = a4_ * (s1_ + feedback) + a5_ * x;
+        float const v2 = a4_ * s2_ + a5_ * v1;
+        s1_ = 2 * (v1 - feedback) - s1_;
+        s2_ = 2 * v2 - s2_;
+
+        float const bp = v1 - v2;
+        float const hp = x - v2 - (2 - feedback_) * bp;
+        return {MixMatchedTptSvf2(mix_lp_, v2, bp, hp),
+                MixMatchedTptSvf2(mix_bp_, v2, bp, hp),
+                MixMatchedTptSvf2(mix_hp_, v2, bp, hp)};
+    }
+
+private:
+    float a1_{}, a2_{}, a3_{}, a4_{}, a5_{}, feedback_{};
+    float s1_{}, s2_{};
+    std::array<float, 3> mix_lp_{}, mix_bp_{}, mix_hp_{};
+};
+
+class CytomicSallenKeyTrackingHp {
+public:
+    void Set(float lp_w, float hp_w, float k) noexcept {
+        auto const params = detail::DesignMatchedSvf2(lp_w, 1.0 - 0.5 * k, 2.0f, true);
+        double const g = params.g;
+        double const hp_g = std::tan(0.5 * hp_w);
+        lp_gain_ = float(g / (1 + g));
+        hp_gain_ = float(hp_g / (1 + hp_g));
+
+        // Normalize at the LP-HP loop's zero-phase frequency and bound direct feedthrough.
+        double const critical = 1 + hp_g / g;
+        double const gain = critical * (1 - params.zeta_z) / (1 + hp_g);
+        feedback_ = float(gain / std::max(1.0, gain * lp_gain_ / 0.9));
+        inverse_ = 1 / (1 - feedback_ * lp_gain_);
+
+        auto mix = [&](double lp, double bp, double hp) {
+            auto const m = detail::MatchedSvf2Mix(params, lp, bp, hp);
+            return std::array<float, 3>{float(m[0]), float(m[1]), float(m[2])};
+        };
+        mix_lp_ = mix(1, 0, 0);
+        mix_bp_ = mix(0, 1, 0);
+        mix_hp_ = mix(0, 0, 1);
+    }
+
+    NaiveCytomicSallenKey::Output Tick(float x) noexcept {
+        // Split the first SK node into LP(x) and a separately tuned HP return.
+        float const input_lp = TickLp(x, s1_, lp_gain_);
+        float const offset = (1 - lp_gain_) * s2_;
+        float const predicted = (offset + lp_gain_ * (input_lp - feedback_ * hp_state_)) * inverse_;
+        float const saturated = Nonlinear(predicted);
+        float const v1 = input_lp + feedback_ * (saturated - hp_state_);
+        TickLp(saturated, hp_state_, hp_gain_);
+        float const v2 = TickLp(v1, s2_, lp_gain_);
+        float const bp = v1 - v2;
+        // Reconstruct the equivalent first-stage input for the HP output only.
+        // With split cutoffs the feedback bandpass no longer equals v1 - v2.
+        float const u = x + feedback_ * (v1 - output_hp_state_);
+        TickLp(v1, output_hp_state_, hp_gain_);
+        float const hp = (u - v1) - bp;
+        return {MixMatchedTptSvf2(mix_lp_, v2, bp, hp),
+                MixMatchedTptSvf2(mix_bp_, v2, bp, hp),
+                MixMatchedTptSvf2(mix_hp_, v2, bp, hp)};
+    }
+
+private:
+    static float TickLp(float x, float& state, float gain) noexcept {
+        float const delta = gain * (x - state);
+        float const y = state + delta;
+        state = y + delta;
+        return y;
+    }
+
+    float lp_gain_{}, hp_gain_{}, feedback_{}, inverse_{};
+    float s1_{}, s2_{}, hp_state_{}, output_hp_state_{};
+    std::array<float, 3> mix_lp_{}, mix_bp_{}, mix_hp_{};
+};
+
 class TransposeSallenKey {
 public:
     void Reset() noexcept {
@@ -601,11 +711,14 @@ enum FilterType {
     SallenKeyTrackingHp,
     SallenKey4Pole,
     SallenKey4PoleTrackingHp,
+    CytomicSallenKeyNaive,
+    CytomicSallenKeyHp,
     NumFilterTypes
 };
 static constexpr const char* kFilterNames[]{
     "SVF TPT", "Ladder", "Ladder 8P", "Scream",
-    "Sallen-Key", "Sallen-Key HP", "Sallen-Key 4P", "Sallen-Key 4P HP"
+    "Sallen-Key", "Sallen-Key HP", "Sallen-Key 4P", "SK 4P HP",
+    "Cytomic SK", "Cytomic SK HP"
 };
 
 enum OutputMode {
@@ -632,6 +745,8 @@ static qwqdsp_filter::NonlinearSvf svf_tpt;
 static qwqdsp_filter::Ladder ladder;
 static qwqdsp_filter::Ladder8Pole ladder_8pole;
 static qwqdsp_filter::TransposeSallenKey sallen_key;
+static qwqdsp_filter::NaiveCytomicSallenKey cytomic_sallen_key;
+static qwqdsp_filter::CytomicSallenKeyTrackingHp cytomic_sallen_key_hp;
 static qwqdsp_filter::Scream scream;
 static qwqdsp_filter::TransposeSallenKeyTrackingHp sallen_key_tracking_hp;
 static qwqdsp_filter::TransposeSallenKey4Pole sallen_key_4pole;
@@ -650,7 +765,8 @@ static bool isOutputModeAvailable(FilterType type, OutputMode mode) noexcept {
 
     return type == FilterType::SvfTPT || type == FilterType::Ladder ||
            type == FilterType::SallenKey || type == FilterType::SallenKeyTrackingHp ||
-           type == FilterType::SallenKey4Pole || type == FilterType::SallenKey4PoleTrackingHp;
+           type == FilterType::SallenKey4Pole || type == FilterType::SallenKey4PoleTrackingHp ||
+           type == FilterType::CytomicSallenKeyNaive || type == FilterType::CytomicSallenKeyHp;
 }
 
 static OutputMode effectiveOutputMode(FilterType type, OutputMode mode) noexcept {
@@ -673,6 +789,12 @@ static void updateFilterCoeff(FilterType type, float w, float res, float scream_
             break;
         case FilterType::Ladder8Pole:
             ladder_8pole.Set(w, scale(res, 0.0f, 2.5f));
+            break;
+        case FilterType::CytomicSallenKeyNaive:
+            cytomic_sallen_key.Set(w, scale(res, 0.0f, 2.6f));
+            break;
+        case FilterType::CytomicSallenKeyHp:
+            cytomic_sallen_key_hp.Set(w, w * TrackingHpRatio(scream_amt), scale(res, 0.0f, 2.6f));
             break;
         case FilterType::SallenKey:
             sallen_key.Set(w, scale(res, 0.0f, 2.6f));
@@ -742,6 +864,10 @@ static float tickFilter(FilterType type, OutputMode mode, float x) noexcept {
         }
         case FilterType::Ladder8Pole:
             return ladder_8pole.Tick(x).lp8;
+        case FilterType::CytomicSallenKeyNaive:
+            return SelectSallenKeyOutput(cytomic_sallen_key.Tick(x), mode);
+        case FilterType::CytomicSallenKeyHp:
+            return SelectSallenKeyOutput(cytomic_sallen_key_hp.Tick(x), mode);
         case FilterType::SallenKey:
             return SelectSallenKeyOutput(sallen_key.Tick(x), mode);
         case FilterType::Scream:
@@ -937,7 +1063,7 @@ int main(void) {
 
             auto const always_enabled = [](size_t) { return true; };
             auto const current_filter = static_cast<FilterType>(DrawSelector(
-                kFilterRow, 4, kFilterNames, filter_type.load(std::memory_order_relaxed), always_enabled, [](size_t i) {
+                kFilterRow, 5, kFilterNames, filter_type.load(std::memory_order_relaxed), always_enabled, [](size_t i) {
                     filter_type.store(static_cast<FilterType>(i), std::memory_order_relaxed);
                 }));
 

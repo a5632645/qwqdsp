@@ -14,6 +14,8 @@
 #include <qwqdsp/filter/tpt_svf.hpp>
 #include <qwqdsp/filter/tpt/svf_tpt_bandpass.hpp>
 #include <qwqdsp/filter/tpt/svf_tpt_shelf.hpp>
+#include <qwqdsp/filter/cytomic_sallen_key.hpp>
+#include <qwqdsp/filter/tpt/zavalishin_sallen_key.hpp>
 #include <qwqdsp/filter/tpt/transpose_sallen_key.hpp>
 #include <qwqdsp/filter/tpt/transpose_svf_tpt.hpp>
 #include <qwqdsp/filter/tpt/transpose_svf_tpt_bandpass.hpp>
@@ -271,6 +273,46 @@ void CheckSvfShelf() {
                       Complex const lp = 1.0 / d;
                       return lp * invm2 + r2 * bp + hp * m2;
                   });
+}
+
+template<class Filter, class Design>
+void CheckSallenKey(Design const& design, std::string_view label) {
+    using Reference = qwqdsp_filter::TptSvf<2>;
+    Filter modes, single;
+    Reference lp, bp, hp, bell;
+    float error = 0;
+    for (float w : {0.05f, 0.6f, 2.8f}) {
+        for (float q : {0.4f, 1.0f, 5.0f}) {
+            auto const c = Filter::PrepareModes(design, w, q);
+            auto const eq = design.Bell(w, q, 6.0f);
+            auto const cs = Filter::Prepare(eq);
+            auto const cl = Reference::Prepare(design.Lowpass(w, q));
+            auto const cb = Reference::Prepare(design.Bandpass(w, q));
+            auto const ch = Reference::Prepare(design.Highpass(w, q));
+            auto const ce = Reference::Prepare(eq);
+            modes.Reset();
+            single.Reset();
+            lp.Reset();
+            bp.Reset();
+            hp.Reset();
+            bell.Reset();
+            for (int n = 0; n < 4096; ++n) {
+                float const x = n == 0 ? 1.0f : 0.0f;
+                auto const y = modes.Tick(x, c);
+                for (float diff : {y.lp2 - lp.Tick(x, cl), y.bp2 - bp.Tick(x, cb),
+                                   y.hp2 - hp.Tick(x, ch), single.Tick(x, cs) - bell.Tick(x, ce)}) {
+                    error = std::isfinite(diff) ? std::max(error, std::abs(diff)) : INFINITY;
+                }
+            }
+        }
+    }
+    Check(error <= 1e-5, label, error, 1e-5);
+}
+
+template<class Design>
+void CheckNonTransposedSallenKeys(Design const& design) {
+    CheckSallenKey<qwqdsp_filter::CytomicSallenKey>(design, "CytomicSallenKey modes and bell vs SVF2");
+    CheckSallenKey<qwqdsp_filter::ZavalishinSallenKey>(design, "ZavalishinSallenKey modes and bell vs SVF2");
 }
 
 void CheckTransposeSallenKey() {
@@ -553,6 +595,9 @@ int main() {
     CheckOtaOnePole();
     CheckSvf();
     CheckSvfShelf();
+    CheckNonTransposedSallenKeys(qwqdsp_filter::BilinearSvfDesign{});
+    CheckNonTransposedSallenKeys(qwqdsp_filter::MatchedSvfDesign{});
+    CheckNonTransposedSallenKeys(qwqdsp_filter::MatchedSvfDesign{2.0f, true});
     CheckTransposeSallenKey();
     CheckTransposeSvf();
     CheckTransposeSvfMultiInput();
