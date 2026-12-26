@@ -26,61 +26,46 @@ static float MixMatchedTptSvf2(std::array<float, 3> const& mix, float lp, float 
     return mix[0] * lp + mix[1] * bp + mix[2] * hp;
 }
 
-class NonlinearSvf {
+class NonlinearCytomicSvf {
 public:
-    void Reset() noexcept {
-        s1_ = 0;
-        s2_ = 0;
-    }
+    void Reset() noexcept { s1_ = s2_ = 0; }
 
-    /**
-     * @param w [0, pi]
-     * @param r2 <0:不稳定 =0:无阻尼 0~1:复共轭极点 >1:分裂成两个单极点
-     */
     void SetCoeffSVF(float w, float r2) noexcept {
-        auto const params = detail::DesignMatchedSvf2(w, 0.5 * static_cast<double>(r2), 2.0f, true);
-        auto const lp = detail::MatchedSvf2Mix(params, 1.0, 0.0, 0.0);
-        auto const bp = detail::MatchedSvf2Mix(params, 0.0, 1.0, 0.0);
-        auto const hp = detail::MatchedSvf2Mix(params, 0.0, 0.0, 1.0);
-        double const r2_z = 2.0 * params.zeta_z;
-        g_ = static_cast<float>(params.g);
-        g1_ = static_cast<float>(r2_z + params.g);
-        d_ = static_cast<float>(1.0 / (1.0 + r2_z * params.g + params.g * params.g));
-        mix_lp_ = {static_cast<float>(lp[0]), static_cast<float>(lp[1]), static_cast<float>(lp[2])};
-        mix_bp_ = {static_cast<float>(bp[0]), static_cast<float>(bp[1]), static_cast<float>(bp[2])};
-        mix_hp_ = {static_cast<float>(hp[0]), static_cast<float>(hp[1]), static_cast<float>(hp[2])};
-    }
+        auto const params = detail::DesignMatchedSvf2(w, 0.5 * r2, 2.0f, true);
+        double const g = params.g;
+        double const damping = 2 * params.zeta_z;
+        double const a1 = 1 / (1 + g * (g + damping));
+        a1_ = float(a1);
+        a2_ = float(g * a1);
+        g_ = float(g);
 
-    void SetCoeffQ(float w, float Q) noexcept {
-        SetCoeffSVF(w, 1 / Q);
-    }
-
-    /**
-     * @return [hp, bp, lp]
-     */
-    std::array<float, 3> TickMultiMode(float x) noexcept {
-        float const raw_hp = (x - g1_ * s1_ - s2_) * d_;
-        float const v1 = g_ * raw_hp;
-        float const raw_bp = v1 + s1_;
-        float const v2 = g_ * raw_bp;
-        float const raw_lp = v2 + s2_;
-        s1_ = Nonlinear(raw_bp + v1);
-        s2_ = raw_lp + v2;
-        return {
-            MixMatchedTptSvf2(mix_hp_, raw_lp, raw_bp, raw_hp),
-            MixMatchedTptSvf2(mix_bp_, raw_lp, raw_bp, raw_hp),
-            MixMatchedTptSvf2(mix_lp_, raw_lp, raw_bp, raw_hp),
+        // Fold HP = x - damping * v1 - v2 into each Cytomic output mix.
+        auto mix = [&](double lp, double bp, double hp) {
+            auto const m = detail::MatchedSvf2Mix(params, lp, bp, hp);
+            return std::array<float, 3>{float(m[2]), float(m[1] - damping * m[2]), float(m[0] - m[2])};
         };
+        mix_hp_ = mix(0, 0, 1);
+        mix_bp_ = mix(0, 1, 0);
+        mix_lp_ = mix(1, 0, 0);
     }
+
+    std::array<float, 3> TickMultiMode(float x) noexcept {
+        float const v3 = x - s2_;
+        float const v1 = Nonlinear(a1_ * s1_ + a2_ * v3);
+        // Use the saturated bandpass in the second integrator.
+        float const v2 = s2_ + g_ * v1;
+        s1_ = 2 * v1 - s1_;
+        s2_ = 2 * v2 - s2_;
+        auto mix = [&](std::array<float, 3> const& m) {
+            return m[0] * x + m[1] * v1 + m[2] * v2;
+        };
+        return {mix(mix_hp_), mix(mix_bp_), mix(mix_lp_)};
+    }
+
 private:
-    float g_{};
-    float g1_{};
-    float d_{};
-    float s1_{};
-    float s2_{};
-    std::array<float, 3> mix_lp_{};
-    std::array<float, 3> mix_bp_{};
-    std::array<float, 3> mix_hp_{};
+    float a1_{}, a2_{}, g_{};
+    float s1_{}, s2_{};
+    std::array<float, 3> mix_hp_{}, mix_bp_{}, mix_lp_{};
 };
 
 class Ladder {
@@ -654,13 +639,11 @@ private:
 enum class NonlinearType {
     Tanh,
     HardClip,
-    SoftClip,
     ArcTan,
-    Cubic,
     NumTypes
 };
 
-static constexpr const char* kNonlinearTypeNames[]{"tanh", "hard clip", "soft clip", "atan", "cubic"};
+static constexpr const char* kNonlinearTypeNames[]{"tanh", "hard clip", "atan"};
 
 static std::atomic<NonlinearType> g_nonlinear_type{NonlinearType::Tanh};
 static std::atomic<float> g_nonlinear_drive{0.0f};
@@ -671,19 +654,15 @@ static float Nonlinear(float x) noexcept {
     float const bias = g_nonlinear_bias.load(std::memory_order_relaxed);
     auto const type = g_nonlinear_type.load(std::memory_order_relaxed);
     float const linear_drive = std::pow(10.0f, drive / 20.0f);
-    float y = linear_drive * x + bias;
+    float const y = linear_drive * x + bias;
 
     switch (type) {
         case NonlinearType::Tanh:
             return std::tanh(y);
         case NonlinearType::HardClip:
             return std::clamp(y, -1.0f, 1.0f);
-        case NonlinearType::SoftClip:
-            return y / (1.0f + std::abs(y));
         case NonlinearType::ArcTan:
             return std::atan(y);
-        case NonlinearType::Cubic:
-            return std::clamp(y - y * y * y / 3.0f, -1.0f, 1.0f);
         default:
             return y;
     }
@@ -703,7 +682,7 @@ static constexpr float kFs = 48000.0f;
 static constexpr float kPi = std::numbers::pi_v<float>;
 
 enum FilterType {
-    SvfTPT = 0,
+    SvfCytomic = 0,
     Ladder,
     Ladder8Pole,
     Scream,
@@ -716,7 +695,7 @@ enum FilterType {
     NumFilterTypes
 };
 static constexpr const char* kFilterNames[]{
-    "SVF TPT", "Ladder", "Ladder 8P", "Scream",
+    "Cytomic SVF", "Ladder", "Ladder 8P", "Scream",
     "Sallen-Key", "Sallen-Key HP", "Sallen-Key 4P", "SK 4P HP",
     "Cytomic SK", "Cytomic SK HP"
 };
@@ -731,7 +710,7 @@ static constexpr const char* kOutputModeNames[]{"lp", "bp", "hp"};
 
 using SawOsc = qwqdsp_oscillator::PolyBlep<qwqdsp_oscillator::blep_coeff::BlackmanNutallApprox>;
 
-static std::atomic<FilterType> filter_type{FilterType::SvfTPT};
+static std::atomic<FilterType> filter_type{FilterType::SvfCytomic};
 static std::atomic<OutputMode> output_mode{OutputMode::Lowpass};
 static std::atomic<float> pitch{48.0f};
 static std::atomic<float> cutoff_pitch{72.0f};
@@ -741,7 +720,7 @@ static std::atomic<float> osc_level{0.5f};
 static std::atomic<float> scream_amount{0.5f};
 
 static SawOsc saw;
-static qwqdsp_filter::NonlinearSvf svf_tpt;
+static qwqdsp_filter::NonlinearCytomicSvf cytomic_svf;
 static qwqdsp_filter::Ladder ladder;
 static qwqdsp_filter::Ladder8Pole ladder_8pole;
 static qwqdsp_filter::TransposeSallenKey sallen_key;
@@ -763,7 +742,7 @@ static bool isOutputModeAvailable(FilterType type, OutputMode mode) noexcept {
         return true;
     }
 
-    return type == FilterType::SvfTPT || type == FilterType::Ladder ||
+    return type == FilterType::SvfCytomic || type == FilterType::Ladder ||
            type == FilterType::SallenKey || type == FilterType::SallenKeyTrackingHp ||
            type == FilterType::SallenKey4Pole || type == FilterType::SallenKey4PoleTrackingHp ||
            type == FilterType::CytomicSallenKeyNaive || type == FilterType::CytomicSallenKeyHp;
@@ -781,8 +760,8 @@ static float TrackingHpRatio(float amount) noexcept {
 static void updateFilterCoeff(FilterType type, float w, float res, float scream_amt) noexcept {
     float const zeta = scale(res, 1.0f, -0.5f);
     switch (type) {
-        case FilterType::SvfTPT:
-            svf_tpt.SetCoeffSVF(w, scale(res, 1.0f, -0.5f));
+        case FilterType::SvfCytomic:
+            cytomic_svf.SetCoeffSVF(w, scale(res, 1.0f, -0.5f));
             break;
         case FilterType::Ladder:
             ladder.Set(w, scale(res, 0.0f, 4.5f), 1.0f);
@@ -846,8 +825,8 @@ static float tickFilter(FilterType type, OutputMode mode, float x) noexcept {
     mode = effectiveOutputMode(type, mode);
 
     switch (type) {
-        case FilterType::SvfTPT: {
-            auto const r = svf_tpt.TickMultiMode(x);
+        case FilterType::SvfCytomic: {
+            auto const r = cytomic_svf.TickMultiMode(x);
             if (mode == OutputMode::Bandpass)
                 return r[1];
             if (mode == OutputMode::Highpass)
