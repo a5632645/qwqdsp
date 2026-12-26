@@ -253,6 +253,9 @@ public:
         double const critical = 1 + hp_g / g;
         double const gain = critical * (1 - params.zeta_z) / (1 + hp_g);
         feedback_ = float(gain / std::max(1.0, gain * lp_gain_ / 0.9));
+        // feedback_ includes the HP feedthrough factor 1 / (1 + hp_g).
+        damping_ = float(2 - feedback_ * (1 + hp_g));
+        correction_ = float(1 - hp_g / g);
         inverse_ = 1 / (1 - feedback_ * lp_gain_);
 
         auto mix = [&](double lp, double bp, double hp) {
@@ -270,15 +273,14 @@ public:
         float const offset = (1 - lp_gain_) * s2_;
         float const predicted = (offset + lp_gain_ * (input_lp - feedback_ * hp_state_)) * inverse_;
         float const saturated = Nonlinear(predicted);
-        float const v1 = input_lp + feedback_ * (saturated - hp_state_);
+        float const feedback = feedback_ * (saturated - hp_state_);
+        float const v1 = input_lp + feedback;
         TickLp(saturated, hp_state_, hp_gain_);
         float const v2 = TickLp(v1, s2_, lp_gain_);
         float const bp = v1 - v2;
-        // Reconstruct the equivalent first-stage input for the HP output only.
-        // With split cutoffs the feedback bandpass no longer equals v1 - v2.
-        float const u = x + feedback_ * (v1 - output_hp_state_);
-        TickLp(v1, output_hp_state_, hp_gain_);
-        float const hp = (u - v1) - bp;
+        // For fixed linear coefficients HP(v1) = bp + (1 - hp_g/g) * HP(v2).
+        // Reuse the saturated return as an approximation when driven.
+        float const hp = x - v2 - damping_ * bp + correction_ * feedback;
         return {MixMatchedTptSvf2(mix_lp_, v2, bp, hp),
                 MixMatchedTptSvf2(mix_bp_, v2, bp, hp),
                 MixMatchedTptSvf2(mix_hp_, v2, bp, hp)};
@@ -293,7 +295,8 @@ private:
     }
 
     float lp_gain_{}, hp_gain_{}, feedback_{}, inverse_{};
-    float s1_{}, s2_{}, hp_state_{}, output_hp_state_{};
+    float damping_{}, correction_{};
+    float s1_{}, s2_{}, hp_state_{};
     std::array<float, 3> mix_lp_{}, mix_bp_{}, mix_hp_{};
 };
 
