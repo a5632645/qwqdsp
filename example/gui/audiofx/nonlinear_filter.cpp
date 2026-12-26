@@ -272,11 +272,36 @@ public:
         float const input_lp = TickLp(x, s1_, lp_gain_);
         float const offset = (1 - lp_gain_) * s2_;
         float const predicted = (offset + lp_gain_ * (input_lp - feedback_ * hp_state_)) * inverse_;
-        float const saturated = Nonlinear(predicted);
-        float const feedback = feedback_ * (saturated - hp_state_);
-        float const v1 = input_lp + feedback;
-        TickLp(saturated, hp_state_, hp_gain_);
+
+        enum class Placement {
+            BeforeHp, // Before HP1, sounds like SK.
+            AfterHp,  // After HP1, sounds like Scream.
+            AfterSum  // After LP1 + HP1, sounds like TSK.
+        };
+        static constexpr auto kPlacement = Placement::BeforeHp;
+
+        float feedback, v1, hp_input;
+        if constexpr (kPlacement == Placement::BeforeHp) {
+            // HP1 must use the same saturated sample for its output and history.
+            hp_input = Nonlinear(predicted);
+            feedback = feedback_ * (hp_input - hp_state_);
+            v1 = input_lp + feedback;
+        }
+        else if constexpr (kPlacement == Placement::AfterHp) {
+            feedback = Nonlinear(feedback_ * (predicted - hp_state_));
+            v1 = input_lp + feedback;
+        }
+        else {
+            feedback = feedback_ * (predicted - hp_state_);
+            v1 = Nonlinear(input_lp + feedback);
+        }
+
         float const v2 = TickLp(v1, s2_, lp_gain_);
+        if constexpr (kPlacement != Placement::BeforeHp) {
+            // The unsaturated LP2 output drives HP1 in both remaining topologies.
+            hp_input = v2;
+        }
+        TickLp(hp_input, hp_state_, hp_gain_);
         float const bp = v1 - v2;
         // For fixed linear coefficients HP(v1) = bp + (1 - hp_g/g) * HP(v2).
         // Reuse the saturated return as an approximation when driven.
