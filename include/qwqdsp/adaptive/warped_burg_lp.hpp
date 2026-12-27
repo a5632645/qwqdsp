@@ -3,110 +3,216 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <complex>
+#include <cstddef>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <vector>
 
 namespace qwqdsp_adaptive {
-/**
- * @brief 全通扭曲的 Burg LPC（warped Burg）
- *
- * 与 @ref BurgLP 的唯一区别：每级递推里先把**后向误差**过一遍一阶全通
- *
- *     A(z) = (a + z^-1) / (1 + a * z^-1)
- *
- * 再做相关与更新，等价于在**扭曲后的频率轴**上做 Burg。
- * `a > 0` 把频率轴朝低频压缩（低频段被拉长、分辨率提高），`a < 0` 反之；
- * `a = 0` 时全通退化成 1 拍延迟，等价于普通 Burg（边界处理略有差别，见 @note）。
- *
- * 得到的全极点模型仍是 `1/A(z)`（A(z) 由反射系数经 `Lattice2Tf_KeepK` 得到），
- * 但**算频响时要把 z^-1 换成 A(z)**：
- *
- *     H(ω) = 1 / A(A(e^{-jw}))
- *
- * 否则画出来的包络不是这条扭曲轴上的模型。
- *
- * @note 与 @ref BurgLP 的边界处理不同：本类每级都对整帧递推（和上游块处理实现一致），
- *       `BurgLP` 每级会把长度缩短 1 个采样。a=0 时低阶系数一致，高阶会有 ~1e-2 量级差异。
- * @ref 移植自 green_vocoder 的 `BlockBurgLPC` 的**分析部分**（那块代码还含声码器用的
- *      平滑/增益/格型合成，不属于本算法）
- */
 class WarpedBurgLP {
 public:
-    void Init(size_t block_len) {
-        eb_.resize(block_len);
-    }
+    static constexpr float kDefaultRidge = 1e-4f;
 
     /**
-     * @brief 设置扭曲用的一阶全通系数
-     * @param allpass_coeff a ∈ (-1, 1)；内部会夹到 ±0.999，避免极点贴单位圆
+     * Signed coefficients for (a + z^-1) / (1 + a z^-1).
+     * Nonlinear presets approximate log(1 + f / b), normalized at Nyquist.
+     * Fits minimize squared normalized phase error uniformly in Hz at 48 kHz.
+     * At other sample rates the frequency axis scales with the sample rate.
      */
+    static constexpr float kWarpLinear = 0.0f;        ///< Exact unit delay.
+    static constexpr float kWarpMel = -0.5946141f;    ///< Mel, b = 700 Hz.
+    static constexpr float kWarpErb = -0.6999608f;    ///< ERB rate, b = 1 / 0.00437 Hz.
+    static constexpr float kWarpLog = -0.8379078f;    ///< Log scale with a 20 Hz offset.
+
+    /** Allocate independent streaming analysis and synthesis histories. */
+    void Init(std::size_t order) {
+        stages_.assign(order, Stage{});
+    }
+
+    /** Set the signed allpass coefficient without clearing either history. */
     void SetWarp(float allpass_coeff) noexcept {
-        warp_ = std::clamp(allpass_coeff, -0.999f, 0.999f);
+        warp_ = ClampWarp(allpass_coeff);
+        UpdateStages();
+    }
+
+    /** Clear allpass history without changing coefficients. */
+    void Reset() noexcept {
+        for (auto& stage : stages_) {
+            stage.analysis_state_ = 0;
+            stage.synthesis_state_ = 0;
+        }
     }
 
     /**
-     * @brief 设置岭回归常数
-     * @param ridge k = -2*up / (down + ridge)，防止 down≈0 时病态；0 表示关闭
-     * @note 上游块处理实现用 1e-4
+     * Update the model without clearing history or allocating.
+     * @param reflection Reflection coefficients in increasing order, one per stage.
+     *        Use magnitudes strictly below one for stable fixed-model synthesis.
      */
-    void SetRidge(float ridge) noexcept {
-        ridge_ = std::max(ridge, 0.0f);
+    void SetCoefficients(std::span<const float> reflection) noexcept {
+        assert(reflection.size() == stages_.size());
+        for (std::size_t i = 0; i < stages_.size(); ++i) {
+            assert(std::abs(reflection[i]) <= 1);
+            stages_[i].k_ = reflection[i];
+        }
+        UpdateStages();
+    }
+
+    /** Return the unnormalized forward prediction error. */
+    float Analyze(float input) noexcept {
+        double f = input;
+        double b = input;
+        for (auto& stage : stages_) {
+            double const d = warp_ * b + stage.analysis_state_;
+            stage.analysis_state_ = b - warp_ * d;
+            b = d + stage.k_ * f;
+            f += stage.k_ * d;
+        }
+        return static_cast<float>(f);
     }
 
     /**
-     * @brief 逐级扭曲 Burg 递推，求出各阶反射系数
-     * @param x 输入信号。**会被就地修改**（递推的 upgoing 结果直接写在 x 上），
-     *          需要保留原信号时调用方先自行拷贝
-     * @param latticek 输出的反射系数，长度 = 想要的最大阶数
-     * @note 需要 `x.size() >= latticek.size()`；内部缓冲由 `Init(block_len)` 分配，
-     *       应保证 `block_len >= x.size()`
+     * Reset before decoding an independent residual frame from AnalyzeBlock.
+     * Recover one sample from a forward error in O(order) time.
+     * The two sweeps solve all direct feedback paths without a delay approximation.
      */
-    void Process(std::span<float> x, std::span<float> latticek) noexcept {
-        assert(eb_.size() >= x.size());
+    float Synthesize(float excitation) noexcept {
+        // At each stage input b = slope * f + offset. Propagate the known
+        // offsets first, then recover f from the last stage to the first.
+        double offset = 0;
+        for (auto& stage : stages_) {
+            stage.offset_ = offset;
+            stage.direct_ = warp_ * offset + stage.synthesis_state_;
+            offset = stage.offset_gain_ * stage.direct_;
+        }
+        double f = excitation;
+        for (auto it = stages_.rbegin(); it != stages_.rend(); ++it) {
+            auto& stage = *it;
+            f = (f - stage.k_ * stage.direct_) * stage.inverse_;
+            double const b = stage.slope_ * f + stage.offset_;
+            stage.synthesis_state_ = b - warp_ * (warp_ * b + stage.synthesis_state_);
+        }
+        return static_cast<float>(f);
+    }
+
+    /**
+     * Fit one independent frame and replace its samples with the forward residual.
+     * The size of latticek determines the order and must not exceed the frame length.
+     * Nonpositive or nonfinite ridge values select kDefaultRidge.
+     * This overload allocates a temporary backward error buffer.
+     */
+    static void AnalyzeBlock(std::span<float> x, std::span<float> latticek,
+                             float warp, float ridge = kDefaultRidge) {
+        std::vector<float> backward(x.size());
+        AnalyzeBlock(x, latticek, backward, warp, ridge);
+    }
+
+    /**
+     * Allocation-free frame analysis with caller-provided scratch space.
+     * The three spans must be disjoint. backward needs at least x.size() samples.
+     */
+    static void AnalyzeBlock(std::span<float> x, std::span<float> latticek,
+                             std::span<float> backward, float warp, float ridge = kDefaultRidge) noexcept {
+        assert(backward.size() >= x.size());
         assert(x.size() >= latticek.size());
+        warp = ClampWarp(warp);
+        if (!std::isfinite(ridge) || ridge <= 0.0f) {
+            ridge = kDefaultRidge;
+        }
 
-        std::copy(x.begin(), x.end(), eb_.begin());
+        std::copy(x.begin(), x.end(), backward.begin());
         for (auto& k : latticek) {
             float up{};
             float down{};
             float allpass_state{};
-            for (size_t i = 0; i < x.size(); ++i) {
+            for (std::size_t i = 0; i < x.size(); ++i) {
                 // 一阶全通 A(z) = (a + z^-1) / (1 + a*z^-1)
-                float const y = warp_ * eb_[i] + allpass_state;
-                allpass_state = eb_[i] - warp_ * y;
-                eb_[i] = y;
+                float const y = warp * backward[i] + allpass_state;
+                allpass_state = backward[i] - warp * y;
+                backward[i] = y;
 
                 up += x[i] * y;
                 down += x[i] * x[i];
                 down += y * y;
             }
-            k = -2.0f * up / (down + ridge_);
+            constexpr float kLimit = 1.0f - std::numeric_limits<float>::epsilon();
+            k = std::clamp(-2.0f * up / (down + ridge), -kLimit, kLimit);
 
-            for (size_t i = 0; i < x.size(); ++i) {
-                float const upgo = x[i] + eb_[i] * k;
-                float const downgo = eb_[i] + x[i] * k;
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                float const upgo = x[i] + backward[i] * k;
+                float const downgo = backward[i] + x[i] * k;
                 x[i] = upgo;
-                eb_[i] = downgo;
+                backward[i] = downgo;
             }
         }
     }
 
     /**
-     * @brief 扭曲轴上某频点的全通延迟算子 A(e^{-jw})
-     * @param freq_hz 频率
-     * @param sample_rate 采样率
-     * @return A(z) = (a + z^-1) / (1 + a*z^-1) 在 z = e^{jw} 处的值
-     * @note 由它把 A(z) 的 z^-1 替换掉即可得到扭曲后的频响
+     * Decode one independent residual frame in place with zero initial history.
+     * Allocates a temporary lattice. Use Synthesize for continuous streams.
      */
-    [[nodiscard]] std::complex<float> WarpDelay(float freq_hz, float sample_rate) const noexcept {
-        auto const zinv = std::polar(1.0f, -2.0f * std::numbers::pi_v<float> * freq_hz / sample_rate);
-        return (warp_ + zinv) / (1.0f + warp_ * zinv);
+    static void SynthesizeBlock(std::span<float> residual, std::span<const float> reflection, float warp) {
+        WarpedBurgLP model;
+        model.Init(reflection.size());
+        model.SetWarp(warp);
+        model.SetCoefficients(reflection);
+        for (float& sample : residual) {
+            sample = model.Synthesize(sample);
+        }
     }
+
+    /**
+     * Evaluate the complex synthesis response for unit excitation gain.
+     * @param reflection Reflection coefficients returned by AnalyzeBlock, in stage order.
+     * @param freq_hz Physical frequency in Hz.
+     * @param sample_rate Positive sample rate in Hz.
+     * @param warp Signed allpass coefficient used for analysis.
+     * @return The reciprocal forward error response. Its magnitude is the LPC envelope.
+     */
+    [[nodiscard]] static std::complex<double> FrequencyResponse(std::span<const float> reflection,
+                                                               double freq_hz, double sample_rate,
+                                                               float warp) noexcept {
+        auto const delay = DelayResponse(freq_hz, sample_rate, warp);
+        std::complex<double> forward{1.0};
+        std::complex<double> backward{1.0};
+        for (double k : reflection) {
+            auto const delayed = delay * backward;
+            backward = delayed + k * forward;
+            forward += k * delayed;
+        }
+        return 1.0 / forward;
+    }
+
 private:
-    std::vector<float> eb_;
-    float warp_{0.0f};
-    float ridge_{0.0f};
+    static std::complex<double> DelayResponse(double freq_hz, double sample_rate, float warp) noexcept {
+        assert(sample_rate > 0);
+        double const a = ClampWarp(warp);
+        auto const zinv = std::polar(1.0, -2.0 * std::numbers::pi * freq_hz / sample_rate);
+        return (a + zinv) / (1.0 + a * zinv);
+    }
+
+    static float ClampWarp(float warp) noexcept {
+        return std::clamp(warp, -0.999f, 0.999f);
+    }
+
+    struct Stage {
+        double k_{}, slope_{1}, inverse_{1}, offset_gain_{1};
+        double analysis_state_{}, synthesis_state_{}, offset_{}, direct_{};
+    };
+
+    void UpdateStages() noexcept {
+        double slope = 1;
+        for (auto& stage : stages_) {
+            stage.slope_ = slope;
+            stage.inverse_ = 1 / (1 + stage.k_ * warp_ * slope);
+            slope = (stage.k_ + warp_ * slope) * stage.inverse_;
+            stage.offset_gain_ = 1 - stage.k_ * slope;
+        }
+    }
+
+    std::vector<Stage> stages_;
+    float warp_{kWarpLinear};
 };
 } // namespace qwqdsp_adaptive

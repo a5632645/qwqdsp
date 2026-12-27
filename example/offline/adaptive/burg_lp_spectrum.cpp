@@ -26,7 +26,6 @@
 #include "matplot_headless.hpp"
 #include "work_dir.hpp"
 
-#include <qwqdsp/adaptive/burg_lp.hpp>
 #include <qwqdsp/adaptive/warped_burg_lp.hpp>
 #include <qwqdsp/spectral/real_fft_adv.hpp>
 #include <qwqdsp/window/hann.hpp>
@@ -176,28 +175,14 @@ int main(int argc, char** argv) {
     std::vector<std::string> labels{"DFT (Hann window)"};
     for (auto const& wc : kWarpCurves) {
         // 扭曲 Burg 求反射系数（a=0 时退化为普通 Burg；同一套边界处理便于横向比较）
-        qwqdsp_adaptive::WarpedBurgLP burg;
-        burg.Init(x.size());
-        burg.SetWarp(static_cast<float>(wc.warp));
+        float const warp = static_cast<float>(wc.warp);
         std::vector<float> k(order);
         {
-            auto x_work = x; // Process 会就地修改 x
-            burg.Process(x_work, k);
+            auto x_work = x; // AnalyzeBlock overwrites its input.
+            qwqdsp_adaptive::WarpedBurgLP::AnalyzeBlock(x_work, k, warp);
         }
-        std::vector<float> a_coeff(order + 1);
-        std::vector<float> a_rev(order + 1);
-        qwqdsp_adaptive::BurgLP::Lattice2Tf_KeepK(k, a_coeff, a_rev);
-
-        // 扭曲轴上的包络：H(ω) = 1 / A(A(e^{-jw}))
         auto envelope = [&](double freq) {
-            auto const zd = burg.WarpDelay(static_cast<float>(freq), fs); // A(e^{-jw})
-            std::complex<double> acc{0.0, 0.0};
-            std::complex<double> w{1.0, 0.0};
-            for (size_t i = 0; i <= order; ++i) {
-                acc += static_cast<double>(a_coeff[i]) * w;
-                w *= std::complex<double>{zd.real(), zd.imag()};
-            }
-            return 1.0 / std::abs(acc);
+            return std::abs(qwqdsp_adaptive::WarpedBurgLP::FrequencyResponse(k, freq, fs, warp));
         };
 
         // 在 DFT 谐波峰上拟合单一增益常数（按功率加权，强峰主导）
