@@ -128,6 +128,7 @@ public:
     }
 
 private:
+    // sqrt(2 +- sqrt(2))
     static constexpr float kA = 1.847759065f;
     static constexpr float kB = 0.765366865f;
     CytomicSvf<2> sections_[4];
