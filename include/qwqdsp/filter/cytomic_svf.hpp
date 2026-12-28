@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 
 namespace qwqdsp_filter {
 namespace detail {
@@ -42,25 +43,52 @@ public:
         float a1, a2, a3, m0, m1, m2;
     };
 
+    /** @brief Integrator coefficients and damping for simultaneous mode outputs. */
+    struct ModeCoeffs {
+        float a1;
+        float a2;
+        float a3;
+        float k;
+    };
+
+    /** @brief Prepare raw modes independently of the design's output mix. */
     template<class T>
-    static Coeffs Prepare(detail::SvfTwoPole<T> const& p) noexcept {
+    static ModeCoeffs PrepareModes(detail::SvfTwoPole<T> const& p) noexcept {
         auto const a1 = 1 / (1 + p.g * (p.g + p.k));
         auto const a2 = p.g * a1;
+        return {float(a1), float(a2), float(p.g * a2), float(p.k)};
+    }
+
+    template<class T>
+    static Coeffs Prepare(detail::SvfTwoPole<T> const& p) noexcept {
+        auto const c = PrepareModes(p);
         // HP = input - k BP - LP.
-        return {float(a1), float(a2), float(p.g * a2), float(p.hp), float(p.bp - p.k * p.hp), float(p.lp - p.hp)};
+        return {c.a1, c.a2, c.a3, float(p.hp), float(p.bp - p.k * p.hp), float(p.lp - p.hp)};
     }
 
     void Reset() noexcept { s1_ = s2_ = 0; }
 
     float Tick(float x, Coeffs const& c) noexcept {
+        auto const [bp, lp] = Integrate(x, c);
+        return c.m0 * x + c.m1 * bp + c.m2 * lp;
+    }
+
+    /** @return Raw HP, BP and LP signals before the design's output mix. */
+    std::array<float, 3> TickModes(float x, ModeCoeffs const& c) noexcept {
+        auto const [bp, lp] = Integrate(x, c);
+        return {x - c.k * bp - lp, bp, lp};
+    }
+private:
+    template<class C>
+    std::array<float, 2> Integrate(float x, C const& c) noexcept {
         float const v3 = x - s2_;
         float const v1 = c.a1 * s1_ + c.a2 * v3;
         float const v2 = s2_ + c.a2 * s1_ + c.a3 * v3;
         s1_ = 2 * v1 - s1_;
         s2_ = 2 * v2 - s2_;
-        return c.m0 * x + c.m1 * v1 + c.m2 * v2;
+        return {v1, v2};
     }
-private:
-    float s1_{}, s2_{};
+    float s1_{};
+    float s2_{};
 };
 } // namespace qwqdsp_filter

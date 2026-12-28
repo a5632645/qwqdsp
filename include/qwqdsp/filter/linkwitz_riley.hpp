@@ -1,148 +1,137 @@
 #pragma once
-#include "../convert.hpp"
-#include "biquad.hpp"
-#include "rbj.hpp"
+#include "bilinear_svf_design.hpp"
+#include "cytomic_svf.hpp"
+#include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace qwqdsp_filter {
+namespace detail {
+inline float LinkwitzRileyGain(float f, float fs) noexcept {
+    return static_cast<float>(std::tan(std::numbers::pi * f / fs));
+}
+
+inline CytomicSvf<2>::ModeCoeffs LinkwitzRileySection(float g, float damping) noexcept {
+    return CytomicSvf<2>::PrepareModes(SvfTwoPole<float>{g, damping, 1, 0, 0});
+}
+} // namespace detail
+
+/** @brief Second-order Linkwitz-Riley crossover with a critically damped SVF. */
 class LinkwitzRiley2 {
 public:
     void Reset() noexcept {
-        lp_.Reset();
-        hp_.Reset();
+        section_.Reset();
     }
 
+    /** @return Lowpass and polarity-corrected highpass, in that order. */
     std::pair<float, float> Tick(float x) noexcept {
-        return {lp_.Tick(x), -hp_.Tick(x)};
+        auto const [hp, bp, lp] = section_.TickModes(x, coeffs_);
+        return {lp, -hp};
     }
 
+    /** @brief Set the crossover frequency in Hz, with 0 < f < fs/2. */
     void SetCutoff(float f, float fs) noexcept {
-        RBJ design;
-        design.Lowpass(qwqdsp::convert::Freq2W(f, fs), 0.5f);
-        lp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Highpass(qwqdsp::convert::Freq2W(f, fs), 0.5f);
-        hp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
+        coeffs_ = detail::LinkwitzRileySection(detail::LinkwitzRileyGain(f, fs), 2);
     }
+
 private:
-    Biquad lp_;
-    Biquad hp_;
+    CytomicSvf<2> section_;
+    CytomicSvf<2>::ModeCoeffs coeffs_{};
 };
 
+/** @brief Fourth-order Linkwitz-Riley crossover using Cytomic's symmetric bandpass cascade. */
 class LinkwitzRiley4 {
 public:
     void Reset() noexcept {
-        lp_.Reset();
-        lp2_.Reset();
-        hp_.Reset();
-        hp2_.Reset();
+        first_.Reset();
+        second_.Reset();
     }
 
-    /**
-     * @return [lp, hp]
-     */
+    /** @return Lowpass and highpass, in that order. */
     std::pair<float, float> Tick(float x) noexcept {
-        return {lp_.Tick(lp2_.Tick(x)), hp_.Tick(hp2_.Tick(x))};
+        auto const [h1, b1, l1] = first_.TickModes(x, coeffs_);
+        auto const [h2, b2, l2] = second_.TickModes(b1, coeffs_);
+        return {l1 - kDamping * l2 - b2, h1 - kDamping * h2 - b2};
     }
 
+    /** @brief Set the crossover frequency in Hz, with 0 < f < fs/2. */
     void SetCutoff(float f, float fs) noexcept {
-        RBJ design;
-        design.Lowpass(qwqdsp::convert::Freq2W(f, fs), std::numbers::sqrt2_v<float> * 0.5f);
-        lp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        lp2_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Highpass(qwqdsp::convert::Freq2W(f, fs), std::numbers::sqrt2_v<float> * 0.5f);
-        hp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        hp2_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
+        coeffs_ = detail::LinkwitzRileySection(detail::LinkwitzRileyGain(f, fs), kDamping);
     }
+
 private:
-    Biquad lp_;
-    Biquad lp2_;
-    Biquad hp_;
-    Biquad hp2_;
+    static constexpr float kDamping = std::numbers::sqrt2_v<float>;
+    CytomicSvf<2> first_;
+    CytomicSvf<2> second_;
+    CytomicSvf<2>::ModeCoeffs coeffs_{};
 };
 
+/** @brief Sixth-order Linkwitz-Riley crossover with two real poles in the first section. */
 class LinkwitzRiley6 {
 public:
     void Reset() noexcept {
-        lp_.Reset();
-        lp2_.Reset();
-        lp3_.Reset();
-        hp_.Reset();
-        hp2_.Reset();
-        hp3_.Reset();
+        first_.Reset();
+        second_.Reset();
+        third_.Reset();
     }
 
-    /**
-     * @return [lp, hp]
-     */
+    /** @return Lowpass and polarity-corrected highpass, in that order. */
     std::pair<float, float> Tick(float x) noexcept {
-        return {lp_.Tick(lp2_.Tick(lp3_.Tick(x))), -hp_.Tick(hp2_.Tick(hp3_.Tick(x)))};
+        auto const [h1, b1, l1] = first_.TickModes(x, real_);
+        auto const [h2, b2, l2] = second_.TickModes(b1, pair_);
+        float const b3 = third_.TickModes(b2, pair_)[1];
+        // (1 - s)(1 + s + s^2) + s^3 = 1. Reverse the numerator for HP.
+        float const common = b3 - b2;
+        return {l1 - 2 * l2 + common, -(h1 - 2 * h2 + common)};
     }
 
+    /** @brief Set the crossover frequency in Hz, with 0 < f < fs/2. */
     void SetCutoff(float f, float fs) noexcept {
-        RBJ design;
-        design.Lowpass(qwqdsp::convert::Freq2W(f, fs), 1.0f);
-        lp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        lp2_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Lowpass(qwqdsp::convert::Freq2W(f, fs), 0.5f);
-        lp3_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Highpass(qwqdsp::convert::Freq2W(f, fs), 1.0f);
-        hp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        hp2_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Highpass(qwqdsp::convert::Freq2W(f, fs), 0.5f);
-        hp3_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
+        float const g = detail::LinkwitzRileyGain(f, fs);
+        real_ = detail::LinkwitzRileySection(g, 2);
+        pair_ = detail::LinkwitzRileySection(g, 1);
     }
+
 private:
-    Biquad lp_;
-    Biquad lp2_;
-    Biquad lp3_;
-    Biquad hp_;
-    Biquad hp2_;
-    Biquad hp3_;
+    CytomicSvf<2> first_;
+    CytomicSvf<2> second_;
+    CytomicSvf<2> third_;
+    CytomicSvf<2>::ModeCoeffs real_{};
+    CytomicSvf<2>::ModeCoeffs pair_{};
 };
 
+/** @brief Eighth-order Linkwitz-Riley crossover sharing a fourth-order allpass. */
 class LinkwitzRiley8 {
 public:
     void Reset() noexcept {
-        lp_.Reset();
-        lp2_.Reset();
-        lp3_.Reset();
-        lp4_.Reset();
-        hp_.Reset();
-        hp2_.Reset();
-        hp3_.Reset();
-        hp4_.Reset();
+        for (auto& section : sections_) {
+            section.Reset();
+        }
     }
 
-    /**
-     * @return [lp, hp]
-     */
+    /** @return Lowpass and highpass, in that order. */
     std::pair<float, float> Tick(float x) noexcept {
-        return {lp_.Tick(lp2_.Tick(lp3_.Tick(lp4_.Tick(x)))), hp_.Tick(hp2_.Tick(hp3_.Tick(hp4_.Tick(x))))};
+        auto const [h1, b1, l1] = sections_[0].TickModes(x, a_);
+        auto const [h2, b2, l2] = sections_[1].TickModes(l1, b_);
+        // The first Butterworth cascade provides D(-s)/D(s) without extra states.
+        float const allpass = x + (2 * (kA + kB)) * (kB * h2 - b1);
+        float const l3 = sections_[2].TickModes(l2, a_)[2];
+        float const low = sections_[3].TickModes(l3, b_)[2];
+        return {low, allpass - low};
     }
 
+    /** @brief Set the crossover frequency in Hz, with 0 < f < fs/2. */
     void SetCutoff(float f, float fs) noexcept {
-        RBJ design;
-        design.Lowpass(qwqdsp::convert::Freq2W(f, fs), 0.54119610f);
-        lp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        lp2_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Lowpass(qwqdsp::convert::Freq2W(f, fs), 1.3065630f);
-        lp3_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        lp4_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Highpass(qwqdsp::convert::Freq2W(f, fs), 0.54119610f);
-        hp_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        hp2_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        design.Highpass(qwqdsp::convert::Freq2W(f, fs), 1.3065630f);
-        hp3_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
-        hp4_.Set(design.b0, design.b1, design.b2, design.a1, design.a2);
+        float const g = detail::LinkwitzRileyGain(f, fs);
+        a_ = detail::LinkwitzRileySection(g, kA);
+        b_ = detail::LinkwitzRileySection(g, kB);
     }
+
 private:
-    Biquad lp_;
-    Biquad lp2_;
-    Biquad lp3_;
-    Biquad lp4_;
-    Biquad hp_;
-    Biquad hp2_;
-    Biquad hp3_;
-    Biquad hp4_;
+    static constexpr float kA = 1.847759065f;
+    static constexpr float kB = 0.765366865f;
+    CytomicSvf<2> sections_[4];
+    CytomicSvf<2>::ModeCoeffs a_{};
+    CytomicSvf<2>::ModeCoeffs b_{};
 };
 } // namespace qwqdsp_filter
