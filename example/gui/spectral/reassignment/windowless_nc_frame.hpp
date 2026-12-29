@@ -188,6 +188,12 @@ private:
         fft_.Init(size);
         fft_input_.assign(size, 0.0f);
         spectrum_.resize(size / 2 + 1);
+        moment_spectrum_.resize(spectrum_.size());
+        moment_window_.resize(fft_window_);
+        for (int i = 0; i < fft_window_; ++i) {
+            const double hann = 2 - 2 * std::cos(2 * kPi * i / fft_window_);
+            moment_window_[i] = static_cast<float>((0.5 * fft_window_ - i) * hann);
+        }
         const double g = std::tan(kPi / fft_window_) / std::tan(0.5 * kPi / fft_window_);
         fft_gain_sq_ = static_cast<float>(g * g);
     }
@@ -233,7 +239,8 @@ private:
         }
         for (int y = 0; y < height_; ++y) {
             auto& cell = At(y, 0);
-            const double gain = tf_ ? std::lerp(cell.plain, cell.tf, bins_[y].blend) : cell.plain;
+            const double blend = y < fft_rows_ ? 1.0 : bins_[y].blend;
+            const double gain = tf_ ? std::lerp(cell.plain, cell.tf, blend) : cell.plain;
             const double db = 20 * std::log10(std::max(1e-15, gain));
             const double level = std::clamp(1 - db / floor_db_, 0.0, 1.0);
             column_[y] = Colormap::kTable[static_cast<int>(255 * level)];
@@ -251,19 +258,51 @@ private:
             const auto end = history_.end() - age;
             std::reverse_copy(end - fft_window_, end, fft_input_.begin());
             fft_.FFT(fft_input_, spectrum_);
-            const int col = static_cast<int>(std::round(delay_ - (age + 0.5 * fft_window_) / hop_));
-            for (int y = 0; y < fft_rows_; ++y) {
-                float peak = 0;
-                for (int k = fft_edges_[y + 1]; k < fft_edges_[y]; ++k) {
-                    const auto left = spectrum_[k - kPadding];
-                    const int right_bin = k + kPadding;
-                    const auto right = right_bin <= nyquist ? spectrum_[right_bin]
-                                                            : std::conj(spectrum_[2 * nyquist - right_bin]);
-                    const auto h = 2.0f * spectrum_[k] - left - right;
-                    peak = std::max(peak, std::norm(h) - fft_gain_sq_ * std::norm(left - right));
+            // Keep both delayed outputs ready when the display mode changes.
+            for (int i = 0; i < fft_window_; ++i)
+                fft_input_[i] *= moment_window_[i];
+            fft_.FFT(fft_input_, moment_spectrum_);
+            const double center = delay_ - (age + 0.5 * fft_window_) / hop_;
+            const int col = static_cast<int>(std::round(center));
+            const double spacing = rate_ / FftSize();
+            // Positive NC power bounds the frequency shift to half a window bin.
+            const int first = std::max(kPadding, fft_edges_.back() - kPadding / 2);
+            const int last = std::min(nyquist + 1, fft_edges_.front() + kPadding / 2);
+            int y = fft_rows_ - 1;
+            for (int k = first; k < last; ++k) {
+                while (y > 0 && k >= fft_edges_[y])
+                    --y;
+                const auto left = spectrum_[k - kPadding];
+                const int right_bin = k + kPadding;
+                const auto right = right_bin <= nyquist ? spectrum_[right_bin]
+                                                        : std::conj(spectrum_[2 * nyquist - right_bin]);
+                const auto h = 2.0f * spectrum_[k] - left - right;
+                const auto delta = left - right;
+                const double norm = std::norm(h);
+                const double power = norm - fft_gain_sq_ * std::norm(delta);
+                if (!(power > 0))
+                    continue;
+                const double magnitude = std::sqrt(power) / fft_window_;
+                if (k >= fft_edges_.back() && k < fft_edges_.front()) {
+                    auto& plain = At(y, col).plain;
+                    plain = std::max(plain, magnitude);
                 }
-                auto& value = At(y, col).plain;
-                value = std::max(value, std::sqrt(static_cast<double>(peak)) / fft_window_);
+
+                const auto inverse = std::conj(Complex{h}) / norm;
+                const double frequency = spacing * (k + kPadding * (Complex{delta} * inverse).real());
+                if (!(frequency >= crossover_ && frequency < high_))
+                    continue;
+                const int row = std::clamp(static_cast<int>(std::ceil(std::log(high_ / frequency) / step_)) - 1,
+                                           0, fft_rows_ - 1);
+                const double offset = (Complex{moment_spectrum_[k]} * inverse).real();
+                const double half = 0.5 * fft_window_;
+                // Stabilize half-column ties across single-precision FFT bins.
+                constexpr double kTieTolerance = 1e-4;
+                const double target = center + (std::clamp(offset, -half, half) + kTieTolerance) / hop_;
+                if (!(target >= -0.5 && target < columns_ - 0.5))
+                    continue;
+                auto& peak = At(row, static_cast<int>(std::floor(target + 0.5))).tf;
+                peak = std::max(peak, magnitude);
             }
         }
     }
@@ -284,7 +323,7 @@ private:
     }
 
     void Add(int row, double col, double gain, bool tf) noexcept {
-        if (row < 0 || row >= height_ || !(col >= 0 && col < columns_ - 1))
+        if (row < fft_rows_ || row >= height_ || !(col >= 0 && col < columns_ - 1))
             return;
         const int left = static_cast<int>(col);
         const double fraction = col - left;
@@ -330,6 +369,8 @@ private:
     qwqdsp_spectral::RealFftAdv fft_;
     std::vector<int> fft_edges_;
     std::vector<float> fft_input_;
+    std::vector<float> moment_window_;
+    std::vector<std::complex<float>> moment_spectrum_;
     std::vector<std::complex<float>> spectrum_;
     bool tf_{};
     size_t pending_count_{};
