@@ -12,6 +12,7 @@
 #include "int_delay.hpp"
 #include "lattice.hpp"
 #include "linkwitz_riley.hpp"
+#include "readout4.hpp"
 #include "median.hpp"
 #include "one_pole.hpp"
 #include "parallel_allpass.hpp"
