@@ -45,32 +45,37 @@ public:
         float const w0 = std::sqrt(aw1 * aw2);
 
         g_ = w0;
-        s_ = prototype_.wc * bw / w0;
-        r2s_ = prototype_.r2 * s_;
-        // 2x2 ZDF 系统: [a b; -b d] [b1; b2] = [u; v]
-        a_ = 1 + r2s_ * g_ + g_ * g_;
-        b_ = s_ * g_;
-        d_ = 1 + g_ * g_;
-        inv_d_ = 1 / (a_ * d_ + b_ * b_);
+        float const s = prototype_.wc * bw / g_;
+        float const b = s * g_;
+        float const d = 1 + g_ * g_;
+        float const a = d + prototype_.r2 * b;
+        float const inv_det = 1 / (a * d + b * b);
+
+        // Twice the inverse of [a b; -b d] and its g-scaled counterpart.
+        a1_ = 2 * d * inv_det;
+        a2_ = 2 * b * inv_det;
+        a3_ = 2 * a * inv_det;
+        a4_ = g_ * a1_;
+        a5_ = g_ * a2_;
+        a6_ = g_ * a3_;
+
+        float const c1 = 0.5f * s * (prototype_.bp_mix - prototype_.r2 * prototype_.hp_mix);
+        float const c2 = 0.5f * s * (prototype_.lp_mix - prototype_.hp_mix);
+        m1_ = c1 * a1_ + c2 * a2_;
+        m2_ = c2 * a3_ - c1 * a2_;
     }
 
+    /** @brief Update all four TPT states independently from the same two inputs. */
     float Tick(float x) noexcept {
-        float const u = g_ * x - g_ * sl1_ + sb1_;
+        float const u = sb1_ + g_ * (x - sl1_);
         float const v = sb2_ - g_ * sl2_;
-        float const b1 = (d_ * u - b_ * v) * inv_d_;
-        float const b2 = (a_ * v + b_ * u) * inv_d_;
-        float const l1 = g_ * b1 + sl1_;
-        float const l2 = g_ * b2 + sl2_;
 
-        sb1_ = 2 * b1 - sb1_;
-        sl1_ = 2 * l1 - sl1_;
-        sb2_ = 2 * b2 - sb2_;
-        sl2_ = 2 * l2 - sl2_;
+        sb1_ = (a1_ * u - sb1_) - a2_ * v;
+        sb2_ = (a3_ * v - sb2_) + a2_ * u;
+        sl1_ = (sl1_ + a4_ * u) - a5_ * v;
+        sl2_ = (sl2_ + a6_ * v) + a5_ * u;
 
-        float const hp = x - r2s_ * b1 - s_ * b2;
-        float const bp = s_ * b1;
-        float const lp = s_ * b2;
-        return prototype_.hp_mix * hp + prototype_.bp_mix * bp + prototype_.lp_mix * lp;
+        return prototype_.hp_mix * x + m1_ * u + m2_ * v;
     }
 private:
     struct Prototype {
@@ -83,12 +88,14 @@ private:
 
     Prototype prototype_{};
     float g_{};
-    float s_{};
-    float r2s_{};
-    float a_{};
-    float b_{};
-    float d_{};
-    float inv_d_{};
+    float a1_{};
+    float a2_{};
+    float a3_{};
+    float a4_{};
+    float a5_{};
+    float a6_{};
+    float m1_{};
+    float m2_{};
     // 两个带通积分器各用零阻尼 SVF 实现：b 为 BP 输出，l 为 LP 输出
     float sb1_{};
     float sl1_{};
