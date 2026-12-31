@@ -944,8 +944,11 @@ static size_t DrawSelector(Rectangle first_row, size_t columns, const char* cons
                            size_t selected, auto is_enabled, auto on_select) {
     constexpr float kGap = 8.0f;
     constexpr int kFontSize = 16;
-    constexpr Color kSelected{154, 221, 205, 255};
-    constexpr Color kHovered{48, 61, 72, 255};
+    constexpr Color kSelectedFill{232, 233, 235, 255};
+    constexpr Color kSelectedText{18, 20, 23, 255};
+    constexpr Color kBorder{75, 80, 85, 255};
+    constexpr Color kHoveredBorder{190, 194, 198, 255};
+    constexpr Color kDisabledText{110, 110, 110, 255};
     auto const mouse_pos = GetMousePosition();
     float const width = (first_row.width + kGap) / static_cast<float>(columns) - kGap;
     auto item_bounds = [&](size_t i) {
@@ -970,9 +973,15 @@ static size_t DrawSelector(Rectangle first_row, size_t columns, const char* cons
         Rectangle const item = item_bounds(i);
         bool const enabled = is_enabled(i);
         bool const hovered = enabled && CheckCollisionPointRec(mouse_pos, item);
-        Color const background = i == selected ? kSelected : (hovered ? kHovered : kPanel);
-        Color const foreground = i == selected ? kBackground : (enabled ? kText : GRAY);
-        DrawRectangleRounded(item, 0.24f, 6, background);
+        bool const is_selected = i == selected;
+        Color const border = is_selected ? kSelectedFill : (hovered ? kHoveredBorder : kBorder);
+        Color const foreground = is_selected ? kSelectedText : (enabled ? kText : kDisabledText);
+        if (is_selected) {
+            DrawRectangleRec(item, kSelectedFill);
+        }
+        else {
+            DrawRectangleLinesEx(item, 1.0f, border);
+        }
         int const text_width = MeasureText(names[i], kFontSize);
         DrawText(names[i], static_cast<int>(item.x + (item.width - text_width) * 0.5f),
                  static_cast<int>(item.y + (item.height - kFontSize) * 0.5f), kFontSize, foreground);
@@ -994,7 +1003,6 @@ int main(void) {
 
     constexpr float kMargin = 24.0f;
     constexpr float kContentWidth = kWidth - 2.0f * kMargin;
-    constexpr Rectangle kKnobPanel{kMargin, 244.0f, kContentWidth, 104.0f};
     Rectangle bound{kMargin, 258.0f, kContentWidth / 8.0f, 76.0f};
 
     Knob pitch_knob;
@@ -1057,7 +1065,6 @@ int main(void) {
             DrawText("Filter topology", kMargin, 22, 20, kText);
             DrawText("Output mode", kModeRow.x, 154, 16, kMutedText);
             DrawText("Nonlinearity", kNonlinearRow.x, 154, 16, kMutedText);
-            DrawRectangleRounded(kKnobPanel, 0.16f, 6, kPanel);
 
             pitch_knob.display();
             cutoff_knob.display();
