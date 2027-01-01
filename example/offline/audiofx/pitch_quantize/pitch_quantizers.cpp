@@ -4,12 +4,12 @@
 #include <iostream>
 #include <format>
 
-#include "pitch_quantize/scale_helper.hpp"
-#include "pitch_quantize/pitch_quantizer1.hpp"
-#include "pitch_quantize/pitch_quantizer2.hpp"
-#include "pitch_quantize/pitch_quantizer3.hpp"
-#include "pitch_quantize/pitch_quantizer4.hpp"
-#include "pitch_quantize/pitch_quantizer6.hpp"
+#include "scale_helper.hpp"
+#include "pitch_quantizer1.hpp"
+#include "pitch_quantizer2.hpp"
+#include "pitch_quantizer3.hpp"
+#include "pitch_quantizer4.hpp"
+#include "pitch_quantizer6.hpp"
 
 // ------------------------------------------------------------
 // 辅助：运行单个量化器并保存结果

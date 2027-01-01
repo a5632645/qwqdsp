@@ -5,19 +5,19 @@
 # ------------------------------------------------------------
 
 # ----- Audio FX -----
-add_qwqdsp_example(conv_feedback audiofx/conv_feedback.cpp)
-add_qwqdsp_example(conv_feedback2 audiofx/conv_feedback2.cpp)
+add_qwqdsp_example(conv_feedback audiofx/convolution/conv_feedback.cpp)
+add_qwqdsp_example(conv_feedback2 audiofx/convolution/conv_feedback2.cpp)
 add_qwqdsp_example(freq_shifter audiofx/freq_shifter.cpp)
-add_qwqdsp_example(oversample audiofx/oversample.cpp)
-add_qwqdsp_example(pghi_stretch audiofx/pghi_stretch.cpp)
+add_qwqdsp_example(oversample audiofx/multirate/oversample.cpp)
+add_qwqdsp_example(pghi_stretch audiofx/pghi_stretch/pghi_stretch.cpp)
 target_sources(qwqdsp-example-pghi_stretch PRIVATE "${QWQDSP_SRC_DIR}/support/miniaudio.c")
 target_compile_definitions(qwqdsp-example-pghi_stretch PRIVATE
     MA_NO_DEVICE_IO MA_NO_ENGINE MA_NO_RESOURCE_MANAGER MA_NO_NODE_GRAPH MA_NO_THREADING)
 add_qwqdsp_example(pitch_shift audiofx/pitch_shift.cpp)
-add_qwqdsp_example(pitch_quantizers audiofx/pitch_quantizers.cpp)
-add_qwqdsp_example(piwarp audiofx/piwarp.cpp)
-add_qwqdsp_example(piwarp5_comb audiofx/piwarp5_comb.cpp)
-add_qwqdsp_example(resample audiofx/resample.cpp)
+add_qwqdsp_example(pitch_quantizers audiofx/pitch_quantize/pitch_quantizers.cpp)
+add_qwqdsp_example(piwarp audiofx/piwarp/piwarp.cpp)
+add_qwqdsp_example(piwarp5_comb audiofx/piwarp/piwarp5_comb.cpp)
+add_qwqdsp_example(resample audiofx/multirate/resample.cpp)
 add_qwqdsp_example(wiener_filter audiofx/wiener_filter.cpp)
 
 # ----- Reverb -----
@@ -30,7 +30,6 @@ add_qwqdsp_example(velvet_noise audiofx/reverb/velvet_noise.cpp)
 
 # ----- Filter -----
 add_qwqdsp_example(any_hilbert filter/any_hilbert.cpp)
-add_qwqdsp_example(lp2bp_noise filter/lp2bp/noise.cpp)
 
 add_qwqdsp_example(single_sine oscillator/single_sine.cpp)
 
