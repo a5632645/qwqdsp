@@ -4,13 +4,12 @@
 if(QWQDSP_USE_RAYLIB)
     # ----- General -----
     add_qwqdsp_gui_example(interpolations interpolations.cpp)
-    add_qwqdsp_gui_example(waveform2 waveform2.cpp)
     add_qwqdsp_gui_example(iir_design iir_design.cpp NO_MINIAUDIO)
     add_qwqdsp_gui_example(filter_designers filter_designers.cpp NO_MINIAUDIO)
 
     add_subdirectory(audiofx)
-    add_subdirectory(basicfx)
-    add_subdirectory(spectral)
+    add_subdirectory(dynamic)
+    add_subdirectory(visualization)
     add_subdirectory(synth)
     add_subdirectory(voicing)
 endif()

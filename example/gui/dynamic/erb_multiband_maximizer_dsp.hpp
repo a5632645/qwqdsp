@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstddef>
 
-#include "../basicfx/maximizer_dsp.hpp"
+#include "maximizer_dsp.hpp"
 #include "qwqdsp/filter/biquad.hpp"
 #include "qwqdsp/filter/rbj.hpp"
 
