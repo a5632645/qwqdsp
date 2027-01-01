@@ -8,9 +8,9 @@
 #include "miniaudio.h"
 #include "raylib.h"
 
-#include "echo/ima_int16_delay_line.hpp"
-#include "echo/naive_echo_gui.hpp"
-#include "echo/quantized_delay_line.hpp"
+#include "ima_int16_delay_line.hpp"
+#include "naive_echo_gui.hpp"
+#include "quantized_delay_line.hpp"
 
 // ------------------------------------------------------------
 //  EchoGuiConcept — echo GUI 包装器必须满足的接口

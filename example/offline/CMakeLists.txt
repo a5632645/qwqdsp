@@ -35,7 +35,6 @@ add_qwqdsp_example(lp2bp_noise filter/lp2bp/noise.cpp)
 add_qwqdsp_example(single_sine oscillator/single_sine.cpp)
 
 # ----- Pitch -----
-add_qwqdsp_example(vad pitch/vad.cpp)
 add_qwqdsp_example(pitch_osc pitch/pitch_osc.cpp)
 add_qwqdsp_example(pmpm-vs-pyin pitch/pmpm_vs_pyin.cpp)
 add_qwqdsp_example(pyin-vis pitch/pyin_vis.cpp EXTRA_LIBS qwqdsp_support_stb_image)

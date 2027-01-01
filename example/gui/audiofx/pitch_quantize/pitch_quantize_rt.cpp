@@ -9,12 +9,15 @@
 #include "raylib.h"
 #include "slider.hpp"
 
-static constexpr int kWindowWidth = 480;
-static constexpr int kWindowHeight = 240;
+#include "pitch_quantizer_rt_gui_v2.hpp"
+
 static constexpr float kSampleRate = 48000.0f;
 
+// 全局实例
+static PitchQuantizerRTGuiV2 s_pq;
+
 // ------------------------------------------------------------
-//  miniaudio 回调
+//  miniaudio 回调（单声道入 → 单声道出）
 // ------------------------------------------------------------
 extern "C" void MaCallback(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount) {
     (void)pDevice;
@@ -24,6 +27,22 @@ extern "C" void MaCallback(ma_device* pDevice, void* pOutput, const void* pInput
 
     if (input == nullptr || output == nullptr)
         return;
+
+    constexpr size_t kChunk = 512;
+    float buf[kChunk];
+    size_t remaining = static_cast<size_t>(frameCount);
+    size_t offset = 0;
+
+    while (remaining > 0) {
+        size_t nf = std::min(remaining, kChunk);
+        s_pq.Process(input + offset, buf, nf);
+
+        for (size_t i = 0; i < nf; ++i)
+            output[offset + i] = buf[i];
+
+        offset += nf;
+        remaining -= nf;
+    }
 }
 
 // ------------------------------------------------------------
@@ -31,15 +50,20 @@ extern "C" void MaCallback(ma_device* pDevice, void* pOutput, const void* pInput
 // ------------------------------------------------------------
 int main(void) {
     SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow(kWindowWidth, kWindowHeight, "Echo Effect — Stereo");
+    InitWindow(PitchQuantizerRTGuiV2::kWindowWidth, PitchQuantizerRTGuiV2::kWindowHeight,
+               PitchQuantizerRTGuiV2::kWindowTitle);
     SetTargetFPS(60);
 
-    // ── miniaudio full-duplex（单声道入 → 立体声出）──
+    // ──初始化音高量化器 ──
+    s_pq.Init(kSampleRate);
+    s_pq.CreateKnobs();
+
+    // ── miniaudio full-duplex（单声道入 → 单声道出）──
     ma_device_config config = ma_device_config_init(ma_device_type_duplex);
     config.capture.format = ma_format_f32;
     config.capture.channels = 1;
     config.playback.format = ma_format_f32;
-    config.playback.channels = 2;
+    config.playback.channels = 1;
     config.sampleRate = (ma_uint32)kSampleRate;
     config.dataCallback = MaCallback;
     config.pUserData = nullptr;
@@ -56,6 +80,14 @@ int main(void) {
     while (!WindowShouldClose()) {
         BeginDrawing();
         ClearBackground(Color{10, 10, 12, 255});
+
+        // ── 控件 ──
+        s_pq.DisplayKnobs();
+
+        // ── 底部提示 ──
+        DrawText("right click knob: reset", 8,
+                 PitchQuantizerRTGuiV2::kWindowHeight - 18, 10, Color{80, 80, 90, 255});
+
         EndDrawing();
     }
 
