@@ -16,7 +16,7 @@
 
 #include "common.hpp"
 #include "cytomic_sallen_key.hpp"
-#include "cytomic_svf.hpp"
+#include "ota_tpt_svf.hpp"
 #include "ladder.hpp"
 #include "ladder_8pole.hpp"
 #include "ota_sallen_key.hpp"
@@ -38,13 +38,14 @@ enum class NonlinearType {
 static constexpr const char* kNonlinearTypeNames[]{"tanh", "hard clip", "atan"};
 
 static std::atomic<NonlinearType> g_nonlinear_type{NonlinearType::Tanh};
+static std::atomic<float> g_ota_drive{0.5f};
 static std::atomic<float> g_nonlinear_drive{0.0f};
-static std::atomic<float> g_nonlinear_bias{0.0f};
+static std::atomic<float> g_asymmetry{0.0f};
 
 struct NonlinearFunctor {
     float operator()(float x) const noexcept {
         float const drive = g_nonlinear_drive.load(std::memory_order_relaxed);
-        float const bias = g_nonlinear_bias.load(std::memory_order_relaxed);
+        float const bias = 0.3f * g_asymmetry.load(std::memory_order_relaxed);
         auto const type = g_nonlinear_type.load(std::memory_order_relaxed);
         float const linear_drive = std::pow(10.0f, drive / 20.0f);
         float const y = linear_drive * x + bias;
@@ -76,7 +77,7 @@ static constexpr float kFs = 48000.0f;
 static constexpr float kPi = std::numbers::pi_v<float>;
 
 enum FilterType {
-    SvfCytomic = 0,
+    OtaTptSvf = 0,
     Ladder,
     Ladder8Pole,
     Scream,
@@ -90,7 +91,7 @@ enum FilterType {
     NumFilterTypes
 };
 static constexpr const char* kFilterNames[]{
-    "Cytomic SVF", "Ladder", "Ladder 8P", "Scream",
+    "OTA TPT SVF", "Ladder", "Ladder 8P", "Scream",
     "Sallen-Key", "Sallen-Key HP", "Sallen-Key 4P", "SK 4P HP",
     "Cytomic SK", "Cytomic SK HP", "OTA SK"
 };
@@ -105,7 +106,7 @@ static constexpr const char* kOutputModeNames[]{"lp", "bp", "hp"};
 
 using SawOsc = qwqdsp_oscillator::PolyBlep<qwqdsp_oscillator::blep_coeff::BlackmanNutallApprox>;
 
-static std::atomic<FilterType> filter_type{FilterType::SvfCytomic};
+static std::atomic<FilterType> filter_type{FilterType::OtaTptSvf};
 static std::atomic<OutputMode> output_mode{OutputMode::Lowpass};
 static std::atomic<float> pitch{48.0f};
 static std::atomic<float> cutoff_pitch{72.0f};
@@ -115,7 +116,7 @@ static std::atomic<float> osc_level{0.5f};
 static std::atomic<float> scream_amount{0.5f};
 
 static SawOsc saw;
-static qwqdsp_filter::NonlinearCytomicSvf cytomic_svf;
+static qwqdsp_filter::OtaTptSvf ota_tpt_svf;
 static qwqdsp_filter::Ladder ladder;
 static qwqdsp_filter::Ladder8Pole ladder_8pole;
 static qwqdsp_filter::TransposeSallenKey sallen_key;
@@ -140,7 +141,7 @@ static bool isOutputModeAvailable(FilterType type, OutputMode mode) noexcept {
         return true;
     }
 
-    return type == FilterType::SvfCytomic || type == FilterType::Ladder ||
+    return type == FilterType::OtaTptSvf || type == FilterType::Ladder ||
            type == FilterType::SallenKey || type == FilterType::SallenKeyTrackingHp ||
            type == FilterType::SallenKey4Pole || type == FilterType::SallenKey4PoleTrackingHp ||
            type == FilterType::CytomicSallenKeyNaive || type == FilterType::CytomicSallenKeyHp ||
@@ -157,28 +158,30 @@ static float TrackingHpRatio(float amount) noexcept {
 }
 
 static void updateFilterCoeff(FilterType type, float w, float res, float scream_amt) noexcept {
-    float const zeta = scale(res, 1.0f, -0.5f);
+    float const zeta = scale(res, 1.0f, -0.01f);
     switch (type) {
-        case FilterType::SvfCytomic:
-            cytomic_svf.SetCoeffSVF(w, scale(res, 1.0f, -0.5f));
+        case FilterType::OtaTptSvf:
+            ota_tpt_svf.SetCoeffSVF(w, scale(res, 1.0f, -0.01f));
+            ota_tpt_svf.SetAsymmetry(g_asymmetry.load(std::memory_order_relaxed), g_ota_drive.load(std::memory_order_relaxed));
             break;
         case FilterType::Ladder:
-            ladder.Set(w, scale(res, 0.0f, 4.5f), 1.0f);
+            ladder.Set(w, scale(res, 0.0f, 4.01f), 1.0f);
             break;
         case FilterType::Ladder8Pole:
-            ladder_8pole.Set(w, scale(res, 0.0f, 2.5f));
+            ladder_8pole.Set(w, scale(res, 0.0f, 1.9f));
             break;
         case FilterType::CytomicSallenKeyNaive:
-            cytomic_sallen_key.Set(w, scale(res, 0.0f, 2.6f));
+            cytomic_sallen_key.Set(w, scale(res, 0.0f, 2.01f));
             break;
         case FilterType::CytomicSallenKeyHp:
-            cytomic_sallen_key_hp.Set(w, w * TrackingHpRatio(scream_amt), scale(res, 0.0f, 2.6f));
+            cytomic_sallen_key_hp.Set(w, w * TrackingHpRatio(scream_amt), scale(res, 0.0f, 2.01f));
             break;
         case FilterType::SallenKey:
-            sallen_key.Set(w, scale(res, 0.0f, 2.6f));
+            sallen_key.Set(w, scale(res, 0.0f, 2.01f));
             break;
         case FilterType::OtaSallenKey:
-            ota_sallen_key.Set(w, scale(res, 0.0f, 2.0f));
+            ota_sallen_key.Set(w, scale(res, 0.0f, 2.01f));
+            ota_sallen_key.SetAsymmetry(g_asymmetry.load(std::memory_order_relaxed), g_ota_drive.load(std::memory_order_relaxed));
             break;
         case FilterType::Scream: {
             // scream=0 时高通在低通下方约 11 个八度, scream=1 时两者重合
@@ -189,7 +192,7 @@ static void updateFilterCoeff(FilterType type, float w, float res, float scream_
             break;
         }
         case FilterType::SallenKeyTrackingHp:
-            sallen_key_tracking_hp.Set(w, w * TrackingHpRatio(scream_amt), scale(res, 0.0f, 2.6f));
+            sallen_key_tracking_hp.Set(w, w * TrackingHpRatio(scream_amt), scale(res, 0.0f, 2.01f));
             break;
         case FilterType::SallenKey4Pole:
             sallen_key_4pole.Set(w, zeta);
@@ -227,8 +230,8 @@ static float tickFilter(FilterType type, OutputMode mode, float x) noexcept {
     mode = effectiveOutputMode(type, mode);
 
     switch (type) {
-        case FilterType::SvfCytomic: {
-            auto const r = cytomic_svf.TickMultiMode(x, g_nonlinear);
+        case FilterType::OtaTptSvf: {
+            auto const r = ota_tpt_svf.TickMultiMode(x);
             if (mode == OutputMode::Bandpass)
                 return r[1];
             if (mode == OutputMode::Highpass)
@@ -396,7 +399,7 @@ int main(void) {
     Knob resonance_knob;
     resonance_knob.on_value_change = [](float value) { resonance.store(value, std::memory_order_relaxed); };
     setupKnob(resonance_knob, bound, "res");
-    resonance_knob.set_range(0.0f, 1.0f, 0.001f, resonance.load(std::memory_order_relaxed));
+    resonance_knob.set_range(0.0f, 1.5f, 0.001f, resonance.load(std::memory_order_relaxed));
 
     bound.x += bound.width;
     Knob scream_knob;
@@ -417,16 +420,21 @@ int main(void) {
     osc_level_knob.set_range(0.0f, 4.0f, 0.01f, osc_level.load(std::memory_order_relaxed));
 
     bound.x += bound.width;
+    Knob ota_drive_knob;
+    ota_drive_knob.on_value_change = [](float value) { g_ota_drive.store(value, std::memory_order_relaxed); };
+    setupKnob(ota_drive_knob, bound, "drive");
+    ota_drive_knob.set_range(0.0f, 1.0f, 0.01f, g_ota_drive.load(std::memory_order_relaxed));
+
     Knob drive_knob;
     drive_knob.on_value_change = [](float value) { g_nonlinear_drive.store(value, std::memory_order_relaxed); };
     setupKnob(drive_knob, bound, "drive");
     drive_knob.set_range(0.0f, 1.0f, 0.01f, g_nonlinear_drive.load(std::memory_order_relaxed));
 
     bound.x += bound.width;
-    Knob bias_knob;
-    bias_knob.on_value_change = [](float value) { g_nonlinear_bias.store(value, std::memory_order_relaxed); };
-    setupKnob(bias_knob, bound, "bias");
-    bias_knob.set_range(-0.3f, 0.3f, 0.001f, g_nonlinear_bias.load(std::memory_order_relaxed));
+    Knob asymmetry_knob;
+    asymmetry_knob.on_value_change = [](float value) { g_asymmetry.store(value, std::memory_order_relaxed); };
+    setupKnob(asymmetry_knob, bound, "asym");
+    asymmetry_knob.set_range(-1.0f, 1.0f, 0.01f, g_asymmetry.load(std::memory_order_relaxed));
 
     constexpr Rectangle kFilterRow{kMargin, 52.0f, kContentWidth, 42.0f};
     constexpr Rectangle kModeRow{kMargin, 178.0f, 220.0f, 38.0f};
@@ -448,14 +456,20 @@ int main(void) {
             scream_knob.display();
             output_knob.display();
             osc_level_knob.display();
-            drive_knob.display();
-            bias_knob.display();
+            asymmetry_knob.display();
 
             auto const always_enabled = [](size_t) { return true; };
             auto const current_filter = static_cast<FilterType>(DrawSelector(
                 kFilterRow, 6, kFilterNames, filter_type.load(std::memory_order_relaxed), always_enabled, [](size_t i) {
                     filter_type.store(static_cast<FilterType>(i), std::memory_order_relaxed);
                 }));
+
+            if (current_filter == FilterType::OtaTptSvf || current_filter == FilterType::OtaSallenKey) {
+                ota_drive_knob.display();
+            }
+            else {
+                drive_knob.display();
+            }
 
             auto const current_mode = effectiveOutputMode(current_filter, output_mode.load(std::memory_order_relaxed));
             DrawSelector(kModeRow, NumOutputModes, kOutputModeNames, current_mode, [current_filter](size_t i) {

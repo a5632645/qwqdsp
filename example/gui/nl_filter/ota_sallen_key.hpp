@@ -23,10 +23,17 @@ public:
         s2_ = 0;
     }
 
+    void SetAsymmetry(float amount, float drive = 0.5f) noexcept {
+        double const threshold = kThreshold * std::exp2(4.0 * (0.5 - std::clamp(drive, 0.0f, 1.0f)));
+        double const ratio = std::exp2(double(std::clamp(amount, -1.0f, 1.0f)));
+        positive_threshold_ = float(threshold / ratio);
+        negative_threshold_ = float(threshold * ratio);
+    }
+
     Output Tick(float x) noexcept {
         auto const [y1, y2] = Solve(x);
         float const v = y1 - y2;
-        float const u = x + k_ * v;
+        float const u = x + Feedback(v).value;
         float const raw_lp = y2;
         float const raw_bp = v;
         float const raw_hp = (u - y1) - raw_bp;
@@ -57,6 +64,21 @@ public:
     }
 
 private:
+    struct ClippedFeedback {
+        float value;
+        float slope;
+    };
+
+    ClippedFeedback Feedback(float bp) const noexcept {
+        float const v = k_ * bp;
+        float const z = v / (v >= 0.0f ? positive_threshold_ : negative_threshold_);
+        float const z2 = z * z;
+        float const inv = 1.0f / (1.0f + z2 * z2);
+        float const r = std::sqrt(std::sqrt(inv));
+        // The derivative with respect to BP includes the feedback gain.
+        return {v * r, k_ * r * inv};
+    }
+
     std::array<float, 2> Solve(float x) const noexcept {
         float const delta = s1_ - s2_;
         float const input = x - s2_;
@@ -69,7 +91,8 @@ private:
             float y1 = y2 + v;
             for (int i = 0; i < 4; ++i) {
                 float const v2 = y1 - y2;
-                float const v1 = x - y1 + k_ * v2;
+                auto const [feedback, slope] = Feedback(v2);
+                float const v1 = x - y1 + feedback;
                 float const r1 = 1.0f / std::sqrt(1.0f + v1 * v1);
                 float const r2 = 1.0f / std::sqrt(1.0f + v2 * v2);
                 float const f1 = y1 - s1_ - g_ * (v1 * r1);
@@ -81,19 +104,11 @@ private:
 
                 float const a = g_ * r2 * r2 * r2;
                 float const b = g_ * r1 * r1 * r1;
-                float const inv = 1.0f / (1.0f + a + b * (1.0f + a - k_));
-                float const dy1 = ((1.0f + a) * f1 - k_ * b * f2) * inv;
-                float const dy2 = (a * f1 + (1.0f + (1.0f - k_) * b) * f2) * inv;
+                float const inv = 1.0f / (1.0f + a + b * (1.0f + a - slope));
+                float const dy1 = ((1.0f + a) * f1 - slope * b * f2) * inv;
+                float const dy2 = (a * f1 + (1.0f + (1.0f - slope) * b) * f2) * inv;
                 y1 -= dy1;
                 y2 -= dy2;
-
-                // Newton cancels the linear residual. Since |sat''| < 1, the
-                // remaining error is at most g * delta_v^2 / 2 in exact arithmetic.
-                float const dv = dy1 - dy2;
-                float const du = k_ * dv - dy1;
-                if (g_ * std::max(du * du, dv * dv) < 2e-7f) {
-                    return {y1, y2};
-                }
             }
         }
         return SolveBracketed(input, delta, v);
@@ -109,7 +124,8 @@ private:
         for (int i = 0; ; ++i) {
             float const r2 = 1.0f / std::sqrt(1.0f + v * v);
             t2 = g_ * (v * r2);
-            float const v1 = input + (k_ - 1.0f) * v - t2;
+            auto const [feedback, slope] = Feedback(v);
+            float const v1 = input + feedback - v - t2;
             float const r1 = 1.0f / std::sqrt(1.0f + v1 * v1);
             float const f = (v - delta) + t2 - g_ * (v1 * r1);
             if (std::abs(f) <= 1e-7f * (1.0f + std::abs(v)) || i == 32) {
@@ -119,7 +135,7 @@ private:
             // sat'(v) = (1 + v^2)^(-3/2). Reuse both reciprocal square roots.
             float const a = g_ * r2 * r2 * r2;
             float const b = g_ * r1 * r1 * r1;
-            float const df = 1.0f + a + b * (1.0f + a - k_);
+            float const df = 1.0f + a + b * (1.0f + a - slope);
             if (f > 0.0f) {
                 hi = v;
             }
@@ -140,6 +156,9 @@ private:
         return {y2 + v, y2};
     }
 
+    static constexpr float kThreshold = 0.28402629f;
+    float positive_threshold_{kThreshold};
+    float negative_threshold_{kThreshold};
     float inv_det_{1.0f};
     float g_{};
     float k_{};
